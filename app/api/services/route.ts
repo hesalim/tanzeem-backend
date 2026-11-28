@@ -92,6 +92,15 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!["INDIVIDUAL", "GROUP", "COUPLE"].includes(booking_type)) {
+      return NextResponse.json(
+        {
+          message: "Invalid booking type",
+        },
+        { status: 400 },
+      );
+    }
+
     if (
       booking_type === "GROUP" &&
       (!max_participants || max_participants <= 0)
@@ -103,7 +112,15 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    let normalizedMaxParticipants = null;
 
+    if (booking_type === "GROUP") {
+      normalizedMaxParticipants = max_participants;
+    }
+
+    if (booking_type === "COUPLE") {
+      normalizedMaxParticipants = 2;
+    }
     const [result]: any = await pool.query(
       `
       INSERT INTO services (
@@ -125,7 +142,7 @@ export async function POST(request: Request) {
         price,
         duration_minutes,
         booking_type,
-        booking_type === "GROUP" ? max_participants : null,
+        normalizedMaxParticipants,
       ],
     );
 

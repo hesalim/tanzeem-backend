@@ -1,0 +1,112 @@
+import type { PoolConnection } from "mysql2/promise";
+import { BookingError } from "@/lib/booking/errors";
+import {
+  assertCustomerInBusiness,
+  lockAppointmentForUpdate,
+  lockStaffForUpdate,
+} from "@/lib/booking/lockStaff";
+import { rescheduleWhatsAppReminder } from "@/lib/booking/reminders";
+import { insertAppointmentServices } from "@/lib/booking/createIndividualBooking";
+import { validateIndividualBooking } from "@/lib/booking/validateIndividualBooking";
+
+export type UpdateIndividualBookingInput = {
+  appointmentId: number;
+  businessId: number;
+  staffId: number;
+  customerId: number;
+  serviceIds: number[];
+  startAt: string;
+  participantCount?: number;
+  notes: string | null;
+};
+
+export async function updateIndividualBooking(
+  connection: PoolConnection,
+  input: UpdateIndividualBookingInput,
+) {
+  await lockAppointmentForUpdate(
+    connection,
+    input.businessId,
+    input.appointmentId,
+  );
+
+  await lockStaffForUpdate(connection, input.businessId, input.staffId);
+
+  await assertCustomerInBusiness(
+    connection,
+    input.businessId,
+    input.customerId,
+  );
+
+  const validated = await validateIndividualBooking(connection, {
+    businessId: input.businessId,
+    staffId: input.staffId,
+    serviceIds: input.serviceIds,
+    startAt: input.startAt,
+    participantCount: input.participantCount ?? 1,
+    excludeAppointmentId: input.appointmentId,
+  });
+
+  const [updateResult] = await connection.execute(
+    `
+      UPDATE appointments
+SET
+  customer_id = ?,
+  staff_id = ?,
+  start_at = ?,
+  end_at = ?,
+  total_price = ?,
+  participant_count = ?,
+  notes = ?
+WHERE id = ?
+  AND business_id = ?
+    `,
+    [
+      input.customerId,
+      validated.staffId,
+      validated.startAt,
+      validated.endAt,
+      validated.totalPrice,
+      input.participantCount ?? 1,
+      input.notes,
+      input.appointmentId,
+      input.businessId,
+    ],
+  );
+
+  const affectedRows = Number(
+    (updateResult as { affectedRows?: number }).affectedRows ?? 0,
+  );
+
+  if (affectedRows === 0) {
+    throw new BookingError(
+      "APPOINTMENT_NOT_FOUND",
+      "Appointment not found",
+      404,
+    );
+  }
+
+  await connection.execute(
+    `
+      DELETE FROM appointment_services
+      WHERE appointment_id = ?
+    `,
+    [input.appointmentId],
+  );
+
+  await insertAppointmentServices(
+    connection,
+    input.appointmentId,
+    validated.services,
+  );
+
+  await rescheduleWhatsAppReminder(connection, {
+    appointmentId: input.appointmentId,
+    date: validated.date,
+    startMinutes: validated.startMinutes,
+  });
+
+  return {
+    staffId: validated.staffId,
+  };
+}

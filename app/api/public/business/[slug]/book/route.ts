@@ -1,13 +1,21 @@
+import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { NextResponse } from "next/server";
+import { createIndividualBooking } from "@/lib/booking/createIndividualBooking";
+import { isBookingError } from "@/lib/booking/errors";
+import { publicBookingErrorResponse } from "@/lib/booking/http";
 import pool from "@/lib/db";
 
-function timeToMinutes(value: string) {
-  const parts = value.toString().split(":");
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "http://127.0.0.1:5500",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
 
-  const hours = Number(parts[0]);
-  const minutes = Number(parts[1]);
-
-  return hours * 60 + minutes;
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: corsHeaders,
+  });
 }
 
 export async function POST(
@@ -18,7 +26,6 @@ export async function POST(
 
   try {
     const { slug } = await params;
-
     const body = await request.json();
 
     const {
@@ -30,11 +37,8 @@ export async function POST(
       staffId,
       serviceId,
       startAt,
+      participantCount,
     } = body;
-
-    // --------------------------------------------------
-    // BASIC VALIDATION
-    // --------------------------------------------------
 
     if (
       !firstName ||
@@ -50,17 +54,13 @@ export async function POST(
           message:
             "First name, phone, service, staff member and appointment time are required",
         },
-        {
-          status: 400,
-        },
+        { status: 400 },
       );
     }
 
-    // --------------------------------------------------
-    // FIND PUBLIC BUSINESS
-    // --------------------------------------------------
-
-    const [siteRows]: any = await connection.query(
+    const [siteRows] = await connection.query<
+      (RowDataPacket & { business_id: number })[]
+    >(
       `
       SELECT
         bs.business_id
@@ -74,542 +74,194 @@ export async function POST(
 
     if (siteRows.length === 0) {
       return NextResponse.json(
-        {
-          message: "Business website not found",
-        },
-        {
-          status: 404,
-        },
+        { message: "Business website not found" },
+        { status: 404 },
       );
     }
 
     const businessId = Number(siteRows[0].business_id);
-
     const targetStaffId = Number(staffId);
     const targetServiceId = Number(serviceId);
+    const requestedParticipantCount = Number(participantCount ?? 1);
 
-    // --------------------------------------------------
-    // START TRANSACTION
-    // --------------------------------------------------
-
-    await connection.beginTransaction();
-
-    // --------------------------------------------------
-    // VALIDATE STAFF
-    // --------------------------------------------------
-
-    const [staffRows]: any = await connection.query(
-      `
-      SELECT
-        id
-      FROM staff
-      WHERE id = ?
-        AND business_id = ?
-        AND is_active = TRUE
-      LIMIT 1
-      `,
-      [targetStaffId, businessId],
-    );
-
-    if (staffRows.length === 0) {
-      await connection.rollback();
-
+    if (
+      !Number.isInteger(targetStaffId) ||
+      targetStaffId <= 0 ||
+      !Number.isInteger(targetServiceId) ||
+      targetServiceId <= 0 ||
+      !Number.isInteger(requestedParticipantCount) ||
+      requestedParticipantCount <= 0
+    ) {
       return NextResponse.json(
         {
-          message: "Team member not found",
+          message: "Invalid booking information",
         },
         {
-          status: 404,
+          status: 400,
+          headers: corsHeaders,
         },
       );
     }
 
-    // --------------------------------------------------
-    // VALIDATE SERVICE ASSIGNMENT
-    // --------------------------------------------------
-
-    const [serviceRows]: any = await connection.query(
+    const [serviceRows] = await connection.query<
+      (RowDataPacket & {
+        booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
+        max_participants: number | null;
+      })[]
+    >(
       `
-        SELECT
-          s.id,
-          s.price,
-          s.duration_minutes
-        FROM services s
-
-        INNER JOIN staff_services ss
-          ON ss.service_id = s.id
-
-        WHERE s.id = ?
-          AND s.business_id = ?
-          AND s.is_active = TRUE
-          AND ss.staff_id = ?
-
-        LIMIT 1
-        `,
-      [targetServiceId, businessId, targetStaffId],
+    SELECT
+      booking_type,
+      max_participants
+    FROM services
+    WHERE id = ?
+      AND business_id = ?
+      AND is_active = TRUE
+    LIMIT 1
+  `,
+      [targetServiceId, businessId],
     );
 
     if (serviceRows.length === 0) {
-      await connection.rollback();
-
       return NextResponse.json(
         {
-          message: "This service is not available for this team member",
+          message: "Service not found",
         },
         {
-          status: 400,
+          status: 404,
+          headers: corsHeaders,
         },
       );
     }
 
     const service = serviceRows[0];
 
-    const durationMinutes = Number(service.duration_minutes);
-
-    const price = Number(service.price);
-
-    // --------------------------------------------------
-    // APPOINTMENT TIME
-    //
-    // Important:
-    // We calculate endAt ourselves.
-    // Customer cannot manipulate service duration.
-    // --------------------------------------------------
-
-    const startDate = new Date(startAt);
-
-    if (Number.isNaN(startDate.getTime())) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "Invalid appointment time",
-        },
-        {
-          status: 400,
-        },
-      );
+    if (service.booking_type === "INDIVIDUAL") {
+      if (requestedParticipantCount !== 1) {
+        return NextResponse.json(
+          {
+            message: "Individual services require exactly 1 participant",
+          },
+          {
+            status: 400,
+            headers: corsHeaders,
+          },
+        );
+      }
     }
 
-    const endDate = new Date(startDate.getTime() + durationMinutes * 60 * 1000);
+    if (service.booking_type === "GROUP") {
+      const maxParticipants = Number(service.max_participants);
 
-    const formattedStartAt = startAt;
+      if (!Number.isInteger(maxParticipants) || maxParticipants <= 0) {
+        return NextResponse.json(
+          {
+            message: "This group service has no valid participant limit",
+          },
+          {
+            status: 400,
+            headers: corsHeaders,
+          },
+        );
+      }
 
-    const year = endDate.getFullYear();
-    const month = String(endDate.getMonth() + 1).padStart(2, "0");
-    const day = String(endDate.getDate()).padStart(2, "0");
-    const hours = String(endDate.getHours()).padStart(2, "0");
-    const minutes = String(endDate.getMinutes()).padStart(2, "0");
-    const seconds = String(endDate.getSeconds()).padStart(2, "0");
-
-    const formattedEndAt =
-      `${year}-${month}-${day} ` + `${hours}:${minutes}:${seconds}`;
-
-    // --------------------------------------------------
-    // SAME DAY CHECK
-    // --------------------------------------------------
-
-    if (
-      startDate.getFullYear() !== endDate.getFullYear() ||
-      startDate.getMonth() !== endDate.getMonth() ||
-      startDate.getDate() !== endDate.getDate()
-    ) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "Appointments cannot continue into the next day",
-        },
-        {
-          status: 400,
-        },
-      );
+      if (requestedParticipantCount > maxParticipants) {
+        return NextResponse.json(
+          {
+            message: `Maximum ${maxParticipants} participants allowed`,
+          },
+          {
+            status: 400,
+            headers: corsHeaders,
+          },
+        );
+      }
     }
 
-    // --------------------------------------------------
-    // DAY OF WEEK
-    // Monday = 1 ... Sunday = 7
-    // --------------------------------------------------
-
-    const appointmentDayOfWeek =
-      startDate.getDay() === 0 ? 7 : startDate.getDay();
-
-    const appointmentStartMinutes =
-      startDate.getHours() * 60 + startDate.getMinutes();
-
-    const appointmentEndMinutes =
-      endDate.getHours() * 60 + endDate.getMinutes();
-
-    // --------------------------------------------------
-    // BUSINESS HOURS
-    // --------------------------------------------------
-
-    const [businessHoursRows]: any = await connection.query(
-      `
-        SELECT
-          is_open,
-          open_time,
-          close_time
-        FROM business_hours
-        WHERE business_id = ?
-          AND day_of_week = ?
-        LIMIT 1
-        `,
-      [businessId, appointmentDayOfWeek],
-    );
-
-    if (businessHoursRows.length === 0) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "Business hours have not been configured for this day",
-        },
-        {
-          status: 409,
-        },
-      );
+    if (service.booking_type === "COUPLE") {
+      if (requestedParticipantCount !== 2) {
+        return NextResponse.json(
+          {
+            message: "Couple services require exactly 2 participants",
+          },
+          {
+            status: 400,
+            headers: corsHeaders,
+          },
+        );
+      }
     }
 
-    const businessHours = businessHoursRows[0];
+    await connection.beginTransaction();
 
-    if (!businessHours.is_open) {
-      await connection.rollback();
+    const result = await createIndividualBooking(connection, {
+      businessId,
+      staffId: targetStaffId,
+      serviceIds: [targetServiceId],
+      startAt: String(startAt),
+      participantCount: requestedParticipantCount,
+      notes: notes?.trim() || null,
+      createdByUserId: null,
+      resolveCustomer: async (txn) => {
+        const cleanedPhone = phone.trim();
 
-      return NextResponse.json(
-        {
-          message: "The business is closed on this day",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    if (businessHours.open_time == null || businessHours.close_time == null) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "Business hours are not configured correctly",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    const businessOpenMinutes = timeToMinutes(businessHours.open_time);
-
-    const businessCloseMinutes = timeToMinutes(businessHours.close_time);
-
-    if (
-      appointmentStartMinutes < businessOpenMinutes ||
-      appointmentEndMinutes > businessCloseMinutes
-    ) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "The selected time is outside business hours",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    // --------------------------------------------------
-    // STAFF AVAILABILITY
-    //
-    // Supports split shifts:
-    //
-    // 08:00 - 12:00
-    // 14:00 - 18:00
-    // --------------------------------------------------
-
-    const [availabilityRows]: any = await connection.query(
-      `
-        SELECT
-          is_working,
-          start_time,
-          end_time
-        FROM staff_availability
-        WHERE staff_id = ?
-          AND day_of_week = ?
-        ORDER BY start_time
-        `,
-      [targetStaffId, appointmentDayOfWeek],
-    );
-
-    if (availabilityRows.length === 0) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message:
-            "Working hours have not been configured for this team member",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    const workingPeriods = availabilityRows.filter(
-      (row: any) =>
-        row.is_working && row.start_time != null && row.end_time != null,
-    );
-
-    if (workingPeriods.length === 0) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "This team member is not working on this day",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    const appointmentFitsWorkingPeriod = workingPeriods.some((period: any) => {
-      const start = timeToMinutes(period.start_time);
-
-      const end = timeToMinutes(period.end_time);
-
-      return appointmentStartMinutes >= start && appointmentEndMinutes <= end;
-    });
-
-    if (!appointmentFitsWorkingPeriod) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message:
-            "The selected time is outside this team member's working hours",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    // --------------------------------------------------
-    // TIME OFF
-    // --------------------------------------------------
-
-    const [timeOffRows]: any = await connection.query(
-      `
-        SELECT
-          id,
-          start_at,
-          end_at,
-          reason
-        FROM staff_time_off
-        WHERE staff_id = ?
-          AND start_at < ?
-          AND end_at > ?
-        LIMIT 1
-        `,
-      [targetStaffId, formattedEndAt, formattedStartAt],
-    );
-
-    if (timeOffRows.length > 0) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message: "This team member is unavailable during this time",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    // --------------------------------------------------
-    // DOUBLE BOOKING
-    // --------------------------------------------------
-
-    const [conflictingAppointments]: any = await connection.query(
-      `
-        SELECT
-          id
-        FROM appointments
-        WHERE business_id = ?
-          AND staff_id = ?
-          AND status <> 'CANCELLED'
-          AND start_at < ?
-          AND end_at > ?
-        LIMIT 1
-        `,
-      [businessId, targetStaffId, formattedEndAt, formattedStartAt],
-    );
-
-    if (conflictingAppointments.length > 0) {
-      await connection.rollback();
-
-      return NextResponse.json(
-        {
-          message:
-            "This time is no longer available. Please choose another time.",
-        },
-        {
-          status: 409,
-        },
-      );
-    }
-
-    // --------------------------------------------------
-    // FIND CUSTOMER BY PHONE
-    // --------------------------------------------------
-
-    const cleanedPhone = phone.trim();
-
-    const [customerRows]: any = await connection.query(
-      `
-        SELECT
-          id
-        FROM customers
-        WHERE business_id = ?
-          AND phone = ?
-          AND is_active = TRUE
-        LIMIT 1
-        `,
-      [businessId, cleanedPhone],
-    );
-
-    let customerId: number;
-
-    if (customerRows.length > 0) {
-      customerId = Number(customerRows[0].id);
-    } else {
-      // ------------------------------------------------
-      // CREATE CUSTOMER
-      // ------------------------------------------------
-
-      const [customerResult]: any = await connection.query(
-        `
-          INSERT INTO customers (
-            business_id,
-            first_name,
-            last_name,
-            phone,
-            email
-          )
-          VALUES (?, ?, ?, ?, ?)
+        const [customerRows] = await txn.query<
+          (RowDataPacket & { id: number })[]
+        >(
+          `
+            SELECT id
+            FROM customers
+            WHERE business_id = ?
+              AND phone = ?
+              AND is_active = TRUE
+            LIMIT 1
           `,
-        [
-          businessId,
-          firstName.trim(),
-          lastName?.trim() || null,
-          cleanedPhone,
-          email?.trim().toLowerCase() || null,
-        ],
-      );
+          [businessId, cleanedPhone],
+        );
 
-      customerId = Number(customerResult.insertId);
-    }
+        if (customerRows.length > 0) {
+          return Number(customerRows[0].id);
+        }
 
-    // --------------------------------------------------
-    // CREATE APPOINTMENT
-    //
-    // created_by_user_id = NULL because this booking
-    // came from the public website.
-    // --------------------------------------------------
+        const [customerResult] = await txn.query<ResultSetHeader>(
+          `
+            INSERT INTO customers (
+              business_id,
+              first_name,
+              last_name,
+              phone,
+              email
+            )
+            VALUES (?, ?, ?, ?, ?)
+          `,
+          [
+            businessId,
+            firstName.trim(),
+            lastName?.trim() || null,
+            cleanedPhone,
+            email?.trim().toLowerCase() || null,
+          ],
+        );
 
-    const [appointmentResult]: any = await connection.execute(
-      `
-        INSERT INTO appointments (
-          business_id,
-          customer_id,
-          staff_id,
-          start_at,
-          end_at,
-          status,
-          total_price,
-          notes,
-          created_by_user_id
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `,
-      [
-        businessId,
-        customerId,
-        targetStaffId,
-        formattedStartAt,
-        formattedEndAt,
-        "CONFIRMED",
-        price,
-        notes?.trim() || null,
-        null,
-      ],
-    );
-
-    const appointmentId = Number(appointmentResult.insertId);
-
-    // --------------------------------------------------
-    // APPOINTMENT SERVICE
-    // --------------------------------------------------
-
-    await connection.execute(
-      `
-      INSERT INTO appointment_services (
-        appointment_id,
-        service_id,
-        price,
-        duration_minutes
-      )
-      VALUES (?, ?, ?, ?)
-      `,
-      [appointmentId, targetServiceId, price, durationMinutes],
-    );
-
-    // --------------------------------------------------
-    // WHATSAPP REMINDER
-    // 24 HOURS BEFORE
-    // --------------------------------------------------
-
-    const reminderScheduledAt = new Date(
-      startDate.getTime() - 24 * 60 * 60 * 1000,
-    );
-
-    if (reminderScheduledAt > new Date()) {
-      await connection.execute(
-        `
-        INSERT INTO appointment_reminders (
-          appointment_id,
-          business_id,
-          channel,
-          scheduled_at,
-          status
-        )
-        VALUES (?, ?, 'WHATSAPP', ?, 'PENDING')
-        `,
-        [appointmentId, businessId, reminderScheduledAt],
-      );
-    }
-
-    // --------------------------------------------------
-    // COMMIT
-    // --------------------------------------------------
+        return Number(customerResult.insertId);
+      },
+    });
 
     await connection.commit();
 
     return NextResponse.json(
       {
         message: "Appointment booked successfully",
-        appointmentId,
-        customerId,
-        staffId: targetStaffId,
+        appointmentId: result.appointmentId,
+        customerId: result.customerId,
+        staffId: result.staffId,
         serviceId: targetServiceId,
-        startAt: formattedStartAt,
-        endAt: formattedEndAt,
+        startAt: result.startAt,
+        endAt: result.endAt,
       },
       {
         status: 201,
+        headers: corsHeaders,
       },
     );
   } catch (error) {
@@ -617,15 +269,24 @@ export async function POST(
       await connection.rollback();
     } catch {}
 
+    const mapped = publicBookingErrorResponse(error);
+
+    if (mapped) {
+      return mapped;
+    }
+
+    if (isBookingError(error)) {
+      return NextResponse.json(
+        { message: error.message },
+        { status: error.status },
+      );
+    }
+
     console.error("PUBLIC BOOKING ERROR:", error);
 
     return NextResponse.json(
-      {
-        message: "Failed to create booking",
-      },
-      {
-        status: 500,
-      },
+      { message: "Failed to create booking" },
+      { status: 500 },
     );
   } finally {
     connection.release();

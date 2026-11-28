@@ -52,13 +52,15 @@ export async function GET(
 
     const [serviceRows]: any = await pool.query(
       `
-      SELECT
-        id,
-        name,
-        description,
-        duration_minutes,
-        price
-      FROM services
+    SELECT
+  id,
+  name,
+  description,
+  duration_minutes,
+  price,
+  booking_type,
+  max_participants
+FROM services
       WHERE business_id = ?
         AND is_active = TRUE
       ORDER BY name
@@ -132,38 +134,43 @@ export async function GET(
       [site.site_id],
     );
 
-    return NextResponse.json({
-      business: {
-        id: site.business_id,
-        name: site.business_name,
-        phone: site.business_phone,
+    return NextResponse.json(
+      {
+        business: {
+          id: site.business_id,
+          name: site.business_name,
+          phone: site.business_phone,
+        },
+
+        site: {
+          slug: site.slug,
+          templateKey: site.template_key,
+
+          heroTitle: site.hero_title,
+          heroSubtitle: site.hero_subtitle,
+
+          aboutTitle: site.about_title,
+          aboutText: site.about_text,
+
+          logoUrl: site.logo_url,
+          coverImageUrl: site.cover_image_url,
+
+          instagramUrl: site.instagram_url,
+          facebookUrl: site.facebook_url,
+
+          address: site.address,
+        },
+
+        services: serviceRows,
+        staff: staffRows,
+        gallery: galleryRows,
       },
-
-      site: {
-        slug: site.slug,
-        templateKey: site.template_key,
-
-        heroTitle: site.hero_title,
-        heroSubtitle: site.hero_subtitle,
-
-        aboutTitle: site.about_title,
-        aboutText: site.about_text,
-
-        logoUrl: site.logo_url,
-        coverImageUrl: site.cover_image_url,
-
-        instagramUrl: site.instagram_url,
-        facebookUrl: site.facebook_url,
-
-        address: site.address,
+      {
+        headers: {
+          "Access-Control-Allow-Origin": "http://127.0.0.1:5500",
+        },
       },
-
-      services: serviceRows,
-
-      staff: staffRows,
-
-      gallery: galleryRows,
-    });
+    );
   } catch (error) {
     console.error("PUBLIC BUSINESS GET ERROR:", error);
 
