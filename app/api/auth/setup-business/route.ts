@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
-import jwt from "jsonwebtoken";
+import { generateAccessToken } from "@/lib/tokens";
 
 import { getAuthUser, requireActiveUser, requireOwner } from "@/lib/auth";
 
@@ -22,12 +22,6 @@ export async function POST(request: Request) {
           status: 409,
         },
       );
-    }
-
-    const jwtSecret = process.env.JWT_SECRET;
-
-    if (!jwtSecret) {
-      throw new Error("JWT_SECRET_NOT_CONFIGURED");
     }
 
     const userId = auth.userId;
@@ -181,19 +175,12 @@ export async function POST(request: Request) {
     );
 
     const staffId = staffResult.insertId;
-
-    const token = jwt.sign(
-      {
-        userId,
-        businessId,
-        staffId,
-        role: "OWNER",
-      },
-      jwtSecret,
-      {
-        expiresIn: "7d",
-      },
-    );
+    const token = generateAccessToken({
+      userId,
+      businessId,
+      staffId,
+      role: "OWNER",
+    });
 
     await connection.commit();
 

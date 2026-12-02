@@ -17,17 +17,19 @@ export async function GET(request: Request) {
 
     const [rows] = await pool.query(
       `
-      SELECT
-        id,
-        business_id,
-        name,
-        description,
-        price,
-        duration_minutes,
-        booking_type,
-        max_participants,
-        is_active
-      FROM services
+   SELECT
+  id,
+  business_id,
+  name,
+  description,
+  price,
+  duration_minutes,
+  booking_type,
+  max_participants,
+  requires_deposit,
+  deposit_amount,
+  is_active
+FROM services
       WHERE business_id = ?
         AND is_active = TRUE
       ORDER BY name
@@ -73,7 +75,6 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-
     const {
       name,
       description,
@@ -81,6 +82,8 @@ export async function POST(request: Request) {
       duration_minutes,
       booking_type,
       max_participants,
+      requires_deposit = false,
+      deposit_amount = 0,
     } = body;
 
     if (!name || price == null || duration_minutes == null || !booking_type) {
@@ -112,6 +115,34 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+
+    if (typeof requires_deposit !== "boolean") {
+      return NextResponse.json(
+        { message: "Invalid deposit configuration" },
+        { status: 400 },
+      );
+    }
+
+    const normalizedDepositAmount = requires_deposit
+      ? Number(deposit_amount)
+      : 0;
+
+    if (
+      requires_deposit &&
+      (!Number.isFinite(Number(price)) ||
+        !Number.isFinite(normalizedDepositAmount) ||
+        normalizedDepositAmount <= 0 ||
+        normalizedDepositAmount > Number(price))
+    ) {
+      return NextResponse.json(
+        {
+          message:
+            "Deposit must be greater than zero and cannot exceed the service price",
+        },
+        { status: 400 },
+      );
+    }
+
     let normalizedMaxParticipants = null;
 
     if (booking_type === "GROUP") {
@@ -123,18 +154,20 @@ export async function POST(request: Request) {
     }
     const [result]: any = await pool.query(
       `
-      INSERT INTO services (
-        business_id,
-        name,
-        description,
-        price,
-        duration_minutes,
-        booking_type,
-        max_participants,
-        is_active
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)
-      `,
+  INSERT INTO services (
+    business_id,
+    name,
+    description,
+    price,
+    duration_minutes,
+    booking_type,
+    max_participants,
+    requires_deposit,
+    deposit_amount,
+    is_active
+  )
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
+  `,
       [
         auth.businessId,
         name.trim(),
@@ -143,6 +176,8 @@ export async function POST(request: Request) {
         duration_minutes,
         booking_type,
         normalizedMaxParticipants,
+        requires_deposit,
+        normalizedDepositAmount,
       ],
     );
 

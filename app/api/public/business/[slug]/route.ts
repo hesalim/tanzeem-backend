@@ -52,19 +52,21 @@ export async function GET(
 
     const [serviceRows]: any = await pool.query(
       `
-    SELECT
-  id,
-  name,
-  description,
-  duration_minutes,
-  price,
-  booking_type,
-  max_participants
-FROM services
-      WHERE business_id = ?
-        AND is_active = TRUE
-      ORDER BY name
-      `,
+  SELECT
+    id,
+    name,
+    description,
+    duration_minutes,
+    price,
+    booking_type,
+    max_participants,
+    requires_deposit,
+    deposit_amount
+  FROM services
+  WHERE business_id = ?
+    AND is_active = TRUE
+  ORDER BY name
+  `,
       [site.business_id],
     );
 

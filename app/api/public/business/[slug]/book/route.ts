@@ -107,17 +107,23 @@ export async function POST(
       (RowDataPacket & {
         booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
         max_participants: number | null;
+        requires_deposit: number;
+        deposit_amount: string | number;
+        price: string | number;
       })[]
     >(
       `
-    SELECT
-      booking_type,
-      max_participants
-    FROM services
-    WHERE id = ?
-      AND business_id = ?
-      AND is_active = TRUE
-    LIMIT 1
+  SELECT
+    booking_type,
+    max_participants,
+    requires_deposit,
+    deposit_amount,
+    price
+  FROM services
+  WHERE id = ?
+    AND business_id = ?
+    AND is_active = TRUE
+  LIMIT 1
   `,
       [targetServiceId, businessId],
     );
@@ -191,7 +197,34 @@ export async function POST(
         );
       }
     }
+    const requiresDeposit = Number(service.requires_deposit) === 1;
 
+    const multiplier =
+      service.booking_type === "GROUP" ? requestedParticipantCount : 1;
+
+    const totalPrice =
+      (Math.round(Number(service.price) * 100) * multiplier) / 100;
+
+    const requiredDeposit = requiresDeposit
+      ? (Math.round(Number(service.deposit_amount) * 100) * multiplier) / 100
+      : 0;
+
+    if (requiresDeposit) {
+      return NextResponse.json(
+        {
+          code: "DEPOSIT_REQUIRED",
+          message: "A deposit is required to confirm this booking",
+          totalPrice,
+          requiredDeposit,
+          remainingBalance:
+            Math.round((totalPrice - requiredDeposit) * 100) / 100,
+        },
+        {
+          status: 402,
+          headers: corsHeaders,
+        },
+      );
+    }
     await connection.beginTransaction();
 
     const result = await createIndividualBooking(connection, {

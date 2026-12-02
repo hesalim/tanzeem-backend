@@ -31,6 +31,8 @@ export async function PUT(
       duration_minutes,
       booking_type,
       max_participants,
+      requires_deposit = false,
+      deposit_amount = 0,
     } = body;
 
     if (!name || price == null || duration_minutes == null || !booking_type) {
@@ -62,6 +64,32 @@ export async function PUT(
         { status: 400 },
       );
     }
+    if (typeof requires_deposit !== "boolean") {
+      return NextResponse.json(
+        { message: "Invalid deposit configuration" },
+        { status: 400 },
+      );
+    }
+
+    const normalizedDepositAmount = requires_deposit
+      ? Number(deposit_amount)
+      : 0;
+
+    if (
+      requires_deposit &&
+      (!Number.isFinite(Number(price)) ||
+        !Number.isFinite(normalizedDepositAmount) ||
+        normalizedDepositAmount <= 0 ||
+        normalizedDepositAmount > Number(price))
+    ) {
+      return NextResponse.json(
+        {
+          message:
+            "Deposit must be greater than zero and cannot exceed the service price",
+        },
+        { status: 400 },
+      );
+    }
     let normalizedMaxParticipants = null;
 
     if (booking_type === "GROUP") {
@@ -74,18 +102,20 @@ export async function PUT(
 
     const [result]: any = await pool.query(
       `
-      UPDATE services
-      SET
-        name = ?,
-        description = ?,
-        price = ?,
-        duration_minutes = ?,
-        booking_type = ?,
-        max_participants = ?
-      WHERE id = ?
-        AND business_id = ?
-        AND is_active = TRUE
-      `,
+  UPDATE services
+  SET
+    name = ?,
+    description = ?,
+    price = ?,
+    duration_minutes = ?,
+    booking_type = ?,
+    max_participants = ?,
+    requires_deposit = ?,
+    deposit_amount = ?
+  WHERE id = ?
+    AND business_id = ?
+    AND is_active = TRUE
+  `,
       [
         name.trim(),
         description?.trim() || null,
@@ -93,6 +123,8 @@ export async function PUT(
         duration_minutes,
         booking_type,
         normalizedMaxParticipants,
+        requires_deposit,
+        normalizedDepositAmount,
         id,
         auth.businessId,
       ],

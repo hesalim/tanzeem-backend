@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-
+import {
+  generateAccessToken,
+  generateRefreshToken,
+  hashRefreshToken,
+  getRefreshTokenExpiry,
+} from "@/lib/tokens";
 import pool from "@/lib/db";
 
 export async function POST(request: Request) {
@@ -97,29 +101,37 @@ export async function POST(request: Request) {
       }
     }
 
-    const jwtSecret = process.env.JWT_SECRET;
+    const token = generateAccessToken({
+      userId: user.id,
+      businessId: user.business_id,
+      staffId,
+      role: user.role,
+    });
 
-    if (!jwtSecret) {
-      throw new Error("JWT_SECRET is not configured");
-    }
+    const refreshToken = generateRefreshToken();
 
-    const token = jwt.sign(
-      {
-        userId: user.id,
-        businessId: user.business_id,
-        staffId,
-        role: user.role,
-      },
-      jwtSecret,
-      {
-        expiresIn: "7d",
-      },
+    const refreshTokenHash = hashRefreshToken(refreshToken);
+
+    const expiresAt = getRefreshTokenExpiry();
+
+    await pool.query(
+      `
+  INSERT INTO auth_sessions (
+    user_id,
+    refresh_token_hash,
+    expires_at
+  )
+  VALUES (?, ?, ?)
+  `,
+      [user.id, refreshTokenHash, expiresAt],
     );
 
     return NextResponse.json({
       message: "Login successful",
 
       token,
+
+      refreshToken,
 
       user: {
         id: user.id,

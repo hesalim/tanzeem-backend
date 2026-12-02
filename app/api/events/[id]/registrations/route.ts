@@ -114,6 +114,13 @@ export async function POST(
       );
     }
 
+    if (auth.role !== "OWNER") {
+      return NextResponse.json(
+        { message: "Only the owner can register customers" },
+        { status: 403 },
+      );
+    }
+
     const { id } = await context.params;
     const eventId = Number(id);
 
@@ -149,15 +156,17 @@ export async function POST(
         capacity: number;
         price: number;
         status: string;
+        has_ended: number;
       })[]
     >(
       `
-      SELECT
-        id,
-        capacity,
-        price,
-        status
-      FROM events
+    SELECT
+  id,
+  capacity,
+  price,
+  status,
+  (end_at <= NOW()) AS has_ended
+FROM events
       WHERE id = ?
         AND business_id = ?
         AND is_active = TRUE
@@ -174,30 +183,35 @@ export async function POST(
 
     const event = eventRows[0];
 
-    if (event.status === "CANCELLED") {
+    if (event.status !== "PUBLISHED") {
       await connection.rollback();
 
       return NextResponse.json(
-        { message: "This event is cancelled" },
-        { status: 400 },
+        {
+          message: "Only published events can accept registrations",
+        },
+        { status: 409 },
       );
     }
 
-    if (event.status === "COMPLETED") {
+    if (Number(event.has_ended) === 1) {
       await connection.rollback();
 
       return NextResponse.json(
-        { message: "This event has already finished" },
-        { status: 400 },
+        {
+          message: "This event has already ended",
+        },
+        { status: 409 },
       );
     }
 
     const [customerRows] = await connection.query<RowDataPacket[]>(
       `
-        SELECT id
-        FROM customers
-        WHERE id = ?
-          AND business_id = ?
+      SELECT id
+FROM customers
+WHERE id = ?
+  AND business_id = ?
+  AND is_active = TRUE
         `,
       [customerId, auth.businessId],
     );
