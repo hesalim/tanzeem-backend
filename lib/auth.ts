@@ -1,13 +1,15 @@
 import jwt from "jsonwebtoken";
 import pool from "@/lib/db";
+
 export type AuthUser = {
   userId: number;
   businessId: number | null;
   staffId: number | null;
   role: string;
+  sessionId: number;
 };
 
-export function getAuthUser(request: Request): AuthUser {
+export async function getAuthUser(request: Request): Promise<AuthUser> {
   const authorization = request.headers.get("authorization");
 
   if (!authorization || !authorization.startsWith("Bearer ")) {
@@ -15,18 +17,53 @@ export function getAuthUser(request: Request): AuthUser {
   }
 
   const token = authorization.substring(7);
-
   const secret = process.env.JWT_SECRET;
 
   if (!secret) {
     throw new Error("JWT_SECRET_NOT_CONFIGURED");
   }
 
+  let decoded: any;
+
   try {
-    return jwt.verify(token, secret) as AuthUser;
+    decoded = jwt.verify(token, secret);
   } catch {
     throw new Error("UNAUTHORIZED");
   }
+
+  if (
+    !Number.isInteger(decoded.userId) ||
+    !Number.isInteger(decoded.sessionId) ||
+    decoded.userId <= 0 ||
+    decoded.sessionId <= 0
+  ) {
+    throw new Error("UNAUTHORIZED");
+  }
+
+  const [sessions]: any = await pool.query(
+    `
+    SELECT id
+    FROM auth_sessions
+    WHERE id = ?
+      AND user_id = ?
+      AND revoked_at IS NULL
+      AND expires_at > NOW()
+    LIMIT 1
+    `,
+    [decoded.sessionId, decoded.userId],
+  );
+
+  if (sessions.length === 0) {
+    throw new Error("UNAUTHORIZED");
+  }
+
+  return {
+    userId: Number(decoded.userId),
+    businessId: decoded.businessId ?? null,
+    staffId: decoded.staffId ?? null,
+    role: decoded.role,
+    sessionId: Number(decoded.sessionId),
+  };
 }
 
 export function requireOwner(auth: AuthUser) {
@@ -38,9 +75,7 @@ export function requireOwner(auth: AuthUser) {
 export async function requireActiveUser(auth: AuthUser) {
   const [rows]: any = await pool.query(
     `
-    SELECT
-      id,
-      is_active
+    SELECT id, is_active
     FROM users
     WHERE id = ?
       AND is_active = TRUE

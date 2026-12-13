@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   const connection = await pool.getConnection();
 
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);

@@ -10,7 +10,7 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null) {
@@ -104,7 +104,7 @@ export async function POST(
   const connection = await pool.getConnection();
 
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null) {

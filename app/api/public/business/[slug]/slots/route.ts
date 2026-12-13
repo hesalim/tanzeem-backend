@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2";
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { getAvailableSlots } from "@/lib/scheduling/getAvailableSlots";
+import { expirePendingReservations } from "@/lib/booking/expirePendingReservations";
 
 type SiteRow = RowDataPacket & {
   business_id: number;
@@ -64,7 +65,7 @@ export async function GET(
     }
 
     const businessId = Number(siteRows[0].business_id);
-
+    await expirePendingReservations(businessId);
     const [staffRows] = await pool.query<RowDataPacket[]>(
       `
       SELECT id

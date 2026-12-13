@@ -17,7 +17,7 @@ export async function PATCH(
   },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null) {
@@ -135,7 +135,7 @@ export async function PUT(
   },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null || auth.role !== "OWNER") {

@@ -7,7 +7,7 @@ import { mapDomainError } from "@/lib/booking/http";
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null) {
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null) {

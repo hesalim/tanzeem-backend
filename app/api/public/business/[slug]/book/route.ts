@@ -4,11 +4,13 @@ import { createIndividualBooking } from "@/lib/booking/createIndividualBooking";
 import { isBookingError } from "@/lib/booking/errors";
 import { publicBookingErrorResponse } from "@/lib/booking/http";
 import pool from "@/lib/db";
+import { createHash, randomBytes } from "node:crypto";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "http://127.0.0.1:5500",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, X-Booking-Token",
+  "Cache-Control": "no-store",
 };
 
 export async function OPTIONS() {
@@ -59,16 +61,22 @@ export async function POST(
     }
 
     const [siteRows] = await connection.query<
-      (RowDataPacket & { business_id: number })[]
+      (RowDataPacket & {
+        business_id: number;
+        whish_number: string | null;
+      })[]
     >(
       `
-      SELECT
-        bs.business_id
-      FROM business_sites bs
-      WHERE bs.slug = ?
-        AND bs.is_published = TRUE
-      LIMIT 1
-      `,
+  SELECT
+    bs.business_id,
+    b.whish_number
+  FROM business_sites bs
+  INNER JOIN businesses b
+    ON b.id = bs.business_id
+  WHERE bs.slug = ?
+    AND bs.is_published = TRUE
+  LIMIT 1
+  `,
       [slug],
     );
 
@@ -80,6 +88,7 @@ export async function POST(
     }
 
     const businessId = Number(siteRows[0].business_id);
+    const whishNumber = siteRows[0].whish_number;
     const targetStaffId = Number(staffId);
     const targetServiceId = Number(serviceId);
     const requestedParticipantCount = Number(participantCount ?? 1);
@@ -198,33 +207,19 @@ export async function POST(
       }
     }
     const requiresDeposit = Number(service.requires_deposit) === 1;
-
-    const multiplier =
-      service.booking_type === "GROUP" ? requestedParticipantCount : 1;
-
-    const totalPrice =
-      (Math.round(Number(service.price) * 100) * multiplier) / 100;
-
-    const requiredDeposit = requiresDeposit
-      ? (Math.round(Number(service.deposit_amount) * 100) * multiplier) / 100
-      : 0;
-
-    if (requiresDeposit) {
+    if (requiresDeposit && !whishNumber?.trim()) {
       return NextResponse.json(
         {
-          code: "DEPOSIT_REQUIRED",
-          message: "A deposit is required to confirm this booking",
-          totalPrice,
-          requiredDeposit,
-          remainingBalance:
-            Math.round((totalPrice - requiredDeposit) * 100) / 100,
+          message:
+            "This business has not configured its Whish receiving number",
         },
         {
-          status: 402,
+          status: 400,
           headers: corsHeaders,
         },
       );
     }
+
     await connection.beginTransaction();
 
     const result = await createIndividualBooking(connection, {
@@ -235,6 +230,7 @@ export async function POST(
       participantCount: requestedParticipantCount,
       notes: notes?.trim() || null,
       createdByUserId: null,
+      requireDeposit: requiresDeposit,
       resolveCustomer: async (txn) => {
         const cleanedPhone = phone.trim();
 
@@ -280,17 +276,90 @@ export async function POST(
       },
     });
 
+    let reservationExpiresAt: string | null = null;
+    let submissionToken: string | null = null;
+    if (requiresDeposit) {
+      submissionToken = randomBytes(32).toString("hex");
+
+      const submissionTokenHash = createHash("sha256")
+        .update(submissionToken)
+        .digest("hex");
+      await connection.execute(
+        `
+     INSERT INTO payments (
+    business_id,
+    appointment_id,
+    amount,
+    currency,
+    method,
+    recipient_whish_number,
+    submission_token_hash,
+    status
+)
+     VALUES (?, ?, ?, 'USD', 'WHISH', ?, ?, 'PENDING')
+    `,
+        [
+          businessId,
+          result.appointmentId,
+          result.totalDeposit,
+          whishNumber,
+          submissionTokenHash,
+        ],
+      );
+
+      const [reservationRows] = await connection.query<
+        (RowDataPacket & {
+          reservation_expires_at: string | null;
+        })[]
+      >(
+        `
+      SELECT DATE_FORMAT(
+        reservation_expires_at,
+        '%Y-%m-%dT%H:%i:%s'
+      ) AS reservation_expires_at
+      FROM appointments
+      WHERE id = ?
+        AND business_id = ?
+      LIMIT 1
+    `,
+        [result.appointmentId, businessId],
+      );
+
+      reservationExpiresAt = reservationRows[0]?.reservation_expires_at ?? null;
+    }
     await connection.commit();
 
     return NextResponse.json(
       {
-        message: "Appointment booked successfully",
+        message: requiresDeposit
+          ? "Appointment reserved. Deposit payment required."
+          : "Appointment booked successfully",
+
         appointmentId: result.appointmentId,
         customerId: result.customerId,
         staffId: result.staffId,
         serviceId: targetServiceId,
+
         startAt: result.startAt,
         endAt: result.endAt,
+
+        status: result.status,
+
+        totalPrice: result.totalPrice,
+        requiredDeposit: result.totalDeposit,
+        remainingBalance: result.totalPrice - result.totalDeposit,
+
+        payment: requiresDeposit
+          ? {
+              method: "WHISH",
+              recipientNumber: whishNumber,
+              amount: result.totalDeposit,
+              currency: "USD",
+              status: "PENDING",
+              reservationExpiresAt,
+              submissionToken,
+            }
+          : null,
       },
       {
         status: 201,

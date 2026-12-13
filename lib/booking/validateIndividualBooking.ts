@@ -17,6 +17,8 @@ export type ValidatedBookingService = {
   price: number;
   durationMinutes: number;
   bookingType: "INDIVIDUAL" | "GROUP" | "COUPLE";
+  requiresDeposit: boolean;
+  depositAmount: number;
 };
 
 export type ValidatedIndividualBooking = {
@@ -26,6 +28,7 @@ export type ValidatedIndividualBooking = {
   startMinutes: number;
   durationMinutes: number;
   totalPrice: number;
+  totalDeposit: number;
   startAt: string;
   endAt: string;
   services: ValidatedBookingService[];
@@ -36,6 +39,8 @@ type ServiceRow = RowDataPacket & {
   price: number | string;
   duration_minutes: number | string;
   booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
+  requires_deposit: number | boolean;
+  deposit_amount: number | string;
 };
 
 type AssignmentRow = RowDataPacket & {
@@ -137,11 +142,13 @@ export async function resolveAssignedServices(
   const serviceRows = await queryRows<ServiceRow>(
     executor,
     `
-      SELECT
+SELECT
   id,
   price,
   duration_minutes,
-  booking_type
+  booking_type,
+  requires_deposit,
+  deposit_amount
 FROM services
       WHERE business_id = ?
         AND is_active = TRUE
@@ -189,6 +196,8 @@ FROM services
         price: Number(row.price),
         durationMinutes: Number(row.duration_minutes),
         bookingType: row.booking_type,
+        requiresDeposit: Boolean(row.requires_deposit),
+        depositAmount: Number(row.deposit_amount),
       },
     ]),
   );
@@ -247,8 +256,28 @@ export async function validateIndividualBooking(
   }
 
   let totalPrice = 0;
+  let totalDeposit = 0;
 
   for (const service of services) {
+    if (service.requiresDeposit) {
+      if (
+        !Number.isFinite(service.depositAmount) ||
+        service.depositAmount <= 0 ||
+        service.depositAmount > service.price
+      ) {
+        throw new BookingError(
+          "INVALID_DEPOSIT",
+          "Invalid deposit configuration for service",
+          400,
+        );
+      }
+
+      if (service.bookingType === "GROUP") {
+        totalDeposit += service.depositAmount * participantCount;
+      } else {
+        totalDeposit += service.depositAmount;
+      }
+    }
     if (service.bookingType === "COUPLE") {
       if (participantCount !== 2) {
         throw new BookingError(
@@ -320,6 +349,7 @@ export async function validateIndividualBooking(
     startMinutes: parsedStart.totalMinutes,
     durationMinutes,
     totalPrice,
+    totalDeposit,
     startAt: formatMysqlDateTime(parsedStart.date, parsedStart.totalMinutes),
     endAt: formatMysqlDateTime(end.date, end.minutes),
     services,

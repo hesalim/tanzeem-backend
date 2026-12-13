@@ -19,6 +19,7 @@ export type CreateIndividualBookingInput = {
   createdByUserId: number | null;
   participantCount?: number;
   customerId?: number;
+  requireDeposit?: boolean;
   resolveCustomer?: (connection: PoolConnection) => Promise<number>;
 };
 
@@ -28,6 +29,9 @@ export type CreateIndividualBookingResult = {
   customerId: number;
   startAt: string;
   endAt: string;
+  totalPrice: number;
+  totalDeposit: number;
+  status: "PENDING_DEPOSIT" | "CONFIRMED";
   services: ValidatedIndividualBooking["services"];
 };
 
@@ -43,15 +47,19 @@ async function insertAppointmentServices(
           appointment_id,
           service_id,
           price,
-          duration_minutes
+          duration_minutes,
+          requires_deposit,
+          deposit_amount
         )
-        VALUES (?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?)
       `,
       [
         appointmentId,
         service.serviceId,
         service.price,
         service.durationMinutes,
+        service.requiresDeposit,
+        service.requiresDeposit ? service.depositAmount : 0,
       ],
     );
   }
@@ -81,33 +89,45 @@ export async function createIndividualBooking(
 
   await assertCustomerInBusiness(connection, input.businessId, customerId);
 
+  const requiresDeposit =
+    input.requireDeposit === true && validated.totalDeposit > 0;
+
+  const appointmentStatus = requiresDeposit ? "PENDING_DEPOSIT" : "CONFIRMED";
+
   const [appointmentResult] = await connection.execute<ResultSetHeader>(
     `
-     INSERT INTO appointments (
-  business_id,
-  customer_id,
-  staff_id,
-  start_at,
-  end_at,
-  status,
-  total_price,
-  participant_count,
-  notes,
-  created_by_user_id
-)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `,
+    INSERT INTO appointments (
+      business_id,
+      customer_id,
+      staff_id,
+      start_at,
+      end_at,
+      status,
+      total_price,
+      participant_count,
+      notes,
+      created_by_user_id,
+      deposit_required,
+      reservation_expires_at
+    )
+    VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      IF(?, DATE_ADD(NOW(), INTERVAL 24 HOUR), NULL)
+    )
+  `,
     [
       validated.businessId,
       customerId,
       validated.staffId,
       validated.startAt,
       validated.endAt,
-      "CONFIRMED",
+      appointmentStatus,
       validated.totalPrice,
       input.participantCount ?? 1,
       input.notes,
       input.createdByUserId,
+      validated.totalDeposit,
+      requiresDeposit,
     ],
   );
 
@@ -119,19 +139,23 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     validated.services,
   );
 
-  await insertWhatsAppReminder(connection, {
-    appointmentId,
-    businessId: validated.businessId,
-    date: validated.date,
-    startMinutes: validated.startMinutes,
-  });
-
+  if (appointmentStatus === "CONFIRMED") {
+    await insertWhatsAppReminder(connection, {
+      appointmentId,
+      businessId: validated.businessId,
+      date: validated.date,
+      startMinutes: validated.startMinutes,
+    });
+  }
   return {
     appointmentId,
     staffId: validated.staffId,
     customerId,
     startAt: validated.startAt,
     endAt: validated.endAt,
+    totalPrice: validated.totalPrice,
+    totalDeposit: validated.totalDeposit,
+    status: appointmentStatus,
     services: validated.services,
   };
 }

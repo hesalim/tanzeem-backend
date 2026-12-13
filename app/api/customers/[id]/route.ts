@@ -10,7 +10,7 @@ export async function PUT(
   },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
 
@@ -142,7 +142,7 @@ export async function PATCH(
   },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
 

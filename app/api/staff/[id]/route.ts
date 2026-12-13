@@ -9,7 +9,7 @@ export async function PUT(
   const connection = await pool.getConnection();
 
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -201,7 +201,7 @@ export async function PATCH(
   const connection = await pool.getConnection();
 
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);

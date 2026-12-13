@@ -199,17 +199,24 @@ export async function loadScheduleContext(
   const appointmentRows = await queryRows<AppointmentRangeRow>(
     executor,
     `
-      SELECT
-        TIMESTAMPDIFF(MINUTE, ?, start_at) AS start_minute,
-        TIMESTAMPDIFF(MINUTE, ?, end_at) AS end_minute
-      FROM appointments
-      WHERE business_id = ?
-        AND staff_id = ?
-        AND status <> 'CANCELLED'
-        AND start_at < ?
-        AND end_at > ?
-        AND (? IS NULL OR id <> ?)
-    `,
+    SELECT
+      TIMESTAMPDIFF(MINUTE, ?, start_at) AS start_minute,
+      TIMESTAMPDIFF(MINUTE, ?, end_at) AS end_minute
+    FROM appointments
+    WHERE business_id = ?
+      AND staff_id = ?
+      AND status NOT IN ('CANCELLED', 'EXPIRED')
+      AND (
+        status <> 'PENDING_DEPOSIT'
+        OR (
+          reservation_expires_at IS NOT NULL
+          AND reservation_expires_at > NOW()
+        )
+      )
+      AND start_at < ?
+      AND end_at > ?
+      AND (? IS NULL OR id <> ?)
+  `,
     [
       dayStart,
       dayStart,
@@ -242,7 +249,15 @@ export async function loadScheduleContext(
         AND start_at < ?
         AND end_at > ?
     `,
-    [dayStart, dayStart, dayStart, nextDayStart, staffId, nextDayStart, dayStart],
+    [
+      dayStart,
+      dayStart,
+      dayStart,
+      nextDayStart,
+      staffId,
+      nextDayStart,
+      dayStart,
+    ],
   );
 
   const appointmentPeriods = appointmentRows
@@ -301,17 +316,21 @@ export function generateSlotStartMinutes(
     }
   }
 
-  return [...candidateStarts].sort((a, b) => a - b).filter((slotStart) => {
-    const requested = {
-      start: slotStart,
-      end: slotStart + durationMinutes,
-    };
+  return [...candidateStarts]
+    .sort((a, b) => a - b)
+    .filter((slotStart) => {
+      const requested = {
+        start: slotStart,
+        end: slotStart + durationMinutes,
+      };
 
-    return (
-      fitsWorkingPeriod(requested, context.availablePeriods) &&
-      !context.blockedPeriods.some((blocked) => periodsOverlap(requested, blocked))
-    );
-  });
+      return (
+        fitsWorkingPeriod(requested, context.availablePeriods) &&
+        !context.blockedPeriods.some((blocked) =>
+          periodsOverlap(requested, blocked),
+        )
+      );
+    });
 }
 
 export function generateAvailableSlots(
@@ -343,7 +362,9 @@ export function evaluateRequestedSlot(
   context: ScheduleContext,
   startMinutes: number,
   durationMinutes: number,
-): { ok: true } | { ok: false; code: SlotRejectionCode; timeOffReason?: string | null } {
+):
+  | { ok: true }
+  | { ok: false; code: SlotRejectionCode; timeOffReason?: string | null } {
   if (context.reason) {
     return { ok: false, code: context.reason };
   }
@@ -371,7 +392,11 @@ export function evaluateRequestedSlot(
     return { ok: false, code: "TIME_OFF", timeOffReason: timeOff.reason };
   }
 
-  if (context.appointmentPeriods.some((period) => periodsOverlap(requested, period))) {
+  if (
+    context.appointmentPeriods.some((period) =>
+      periodsOverlap(requested, period),
+    )
+  ) {
     return { ok: false, code: "CONFLICT" };
   }
 

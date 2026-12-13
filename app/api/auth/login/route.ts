@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
+import type { ResultSetHeader } from "mysql2/promise";
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -101,20 +102,13 @@ export async function POST(request: Request) {
       }
     }
 
-    const token = generateAccessToken({
-      userId: user.id,
-      businessId: user.business_id,
-      staffId,
-      role: user.role,
-    });
-
     const refreshToken = generateRefreshToken();
 
     const refreshTokenHash = hashRefreshToken(refreshToken);
 
     const expiresAt = getRefreshTokenExpiry();
 
-    await pool.query(
+    const [sessionResult] = await pool.execute<ResultSetHeader>(
       `
   INSERT INTO auth_sessions (
     user_id,
@@ -124,6 +118,18 @@ export async function POST(request: Request) {
   VALUES (?, ?, ?)
   `,
       [user.id, refreshTokenHash, expiresAt],
+    );
+
+    const sessionId = Number(sessionResult.insertId);
+
+    const token = generateAccessToken(
+      {
+        userId: Number(user.id),
+        businessId: user.business_id == null ? null : Number(user.business_id),
+        staffId: staffId == null ? null : Number(staffId),
+        role: user.role,
+      },
+      sessionId,
     );
 
     return NextResponse.json({

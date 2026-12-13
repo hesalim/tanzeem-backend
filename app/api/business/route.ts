@@ -4,7 +4,7 @@ import { getAuthUser, requireActiveUser, requireOwner } from "@/lib/auth";
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -27,6 +27,7 @@ export async function GET(request: Request) {
         email,
         address,
         description,
+        whish_number,
         business_type,
         is_team_business,
         is_active,
@@ -85,7 +86,7 @@ export async function GET(request: Request) {
 
 export async function PUT(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -101,7 +102,15 @@ export async function PUT(request: Request) {
 
     const body = await request.json();
 
-    const { name, phone, email, address, description, businessType } = body;
+    const {
+      name,
+      phone,
+      whish_number,
+      email,
+      address,
+      description,
+      businessType,
+    } = body;
 
     if (!name || name.trim().length === 0) {
       return NextResponse.json(
@@ -116,6 +125,7 @@ export async function PUT(request: Request) {
       SET
         name = ?,
         phone = ?,
+        whish_number = ?,
         email = ?,
         address = ?,
         description = ?,
@@ -127,6 +137,7 @@ export async function PUT(request: Request) {
       [
         name.trim(),
         phone?.trim() || null,
+        whish_number?.trim() || null,
         email?.trim().toLowerCase() || null,
         address?.trim() || null,
         description?.trim() || null,

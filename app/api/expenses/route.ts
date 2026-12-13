@@ -4,7 +4,7 @@ import { getAuthUser, requireActiveUser, requireOwner } from "@/lib/auth";
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -111,7 +111,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);

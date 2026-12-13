@@ -41,7 +41,7 @@ function parseServiceIds(value: string | null) {
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
 
     if (auth.businessId == null) {
@@ -161,8 +161,7 @@ export async function GET(request: Request) {
     if (serviceIds.some((serviceId) => !assignedServiceIds.has(serviceId))) {
       return NextResponse.json(
         {
-          message:
-            "One or more services are not assigned to this team member",
+          message: "One or more services are not assigned to this team member",
         },
         { status: 400 },
       );

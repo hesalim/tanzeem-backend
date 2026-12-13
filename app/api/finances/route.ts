@@ -4,7 +4,7 @@ import { getAuthUser, requireActiveUser, requireOwner } from "@/lib/auth";
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -23,12 +23,16 @@ export async function GET(request: Request) {
 
     let appointmentDateCondition = "";
     let expenseDateCondition = "";
+    let paymentDateCondition = "";
 
     switch (period) {
       case "today":
         appointmentDateCondition = `
           AND DATE(start_at) = CURDATE()
         `;
+        paymentDateCondition = `
+  AND DATE(received_at) = CURDATE()
+`;
 
         expenseDateCondition = `
           AND expense_date = CURDATE()
@@ -43,6 +47,9 @@ export async function GET(request: Request) {
         expenseDateCondition = `
           AND YEARWEEK(expense_date, 1) = YEARWEEK(CURDATE(), 1)
         `;
+        paymentDateCondition = `
+  AND YEARWEEK(received_at, 1) = YEARWEEK(CURDATE(), 1)
+`;
         break;
 
       case "month":
@@ -55,6 +62,10 @@ export async function GET(request: Request) {
           AND YEAR(expense_date) = YEAR(CURDATE())
           AND MONTH(expense_date) = MONTH(CURDATE())
         `;
+        paymentDateCondition = `
+  AND YEAR(received_at) = YEAR(CURDATE())
+  AND MONTH(received_at) = MONTH(CURDATE())
+`;
         break;
 
       case "all":
@@ -80,6 +91,21 @@ export async function GET(request: Request) {
       [businessId],
     );
 
+    const [depositRows]: any = await pool.query(
+      `
+    SELECT
+      COALESCE(SUM(amount), 0) AS depositsCollected,
+      COUNT(*) AS completedDepositPayments
+    FROM payments
+    WHERE business_id = ?
+      AND method = 'WHISH'
+      AND status = 'COMPLETED'
+      AND received_at IS NOT NULL
+      ${paymentDateCondition}
+  `,
+      [businessId],
+    );
+
     const [expenseRows]: any = await pool.query(
       `
       SELECT
@@ -93,6 +119,11 @@ export async function GET(request: Request) {
     );
 
     const revenue = Number(revenueRows[0].revenue);
+    const depositsCollected = Number(depositRows[0].depositsCollected);
+
+    const completedDepositPayments = Number(
+      depositRows[0].completedDepositPayments,
+    );
     const expenses = Number(expenseRows[0].expenses);
 
     const profit = revenue - expenses;
@@ -102,6 +133,8 @@ export async function GET(request: Request) {
     return NextResponse.json({
       period,
       revenue,
+      depositsCollected,
+      completedDepositPayments,
       expenses,
       profit,
       completedAppointments,

@@ -7,7 +7,10 @@ export const ACCESS_TOKEN_EXPIRATION = "15m";
 
 export const REFRESH_TOKEN_EXPIRATION_DAYS = 30;
 
-export function generateAccessToken(auth: AuthUser): string {
+export function generateAccessToken(
+  auth: Omit<AuthUser, "sessionId">,
+  sessionId: number,
+): string {
   const secret = process.env.JWT_SECRET;
 
   if (!secret) {
@@ -20,6 +23,7 @@ export function generateAccessToken(auth: AuthUser): string {
       businessId: auth.businessId,
       staffId: auth.staffId,
       role: auth.role,
+      sessionId,
     },
     secret,
     {

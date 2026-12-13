@@ -9,7 +9,7 @@ export async function PUT(
   },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -35,10 +35,19 @@ export async function PUT(
       deposit_amount = 0,
     } = body;
 
-    if (!name || price == null || duration_minutes == null || !booking_type) {
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      price == null ||
+      !Number.isFinite(Number(price)) ||
+      Number(price) < 0 ||
+      !Number.isInteger(Number(duration_minutes)) ||
+      Number(duration_minutes) <= 0 ||
+      !booking_type
+    ) {
       return NextResponse.json(
         {
-          message: "Name, price, duration and booking type are required",
+          message: "Name, valid price, duration and booking type are required",
         },
         { status: 400 },
       );
@@ -55,7 +64,8 @@ export async function PUT(
 
     if (
       booking_type === "GROUP" &&
-      (!max_participants || max_participants <= 0)
+      (!Number.isInteger(Number(max_participants)) ||
+        Number(max_participants) <= 0)
     ) {
       return NextResponse.json(
         {
@@ -182,7 +192,7 @@ export async function PATCH(
   },
 ) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);

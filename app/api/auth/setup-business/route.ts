@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   const connection = await pool.getConnection();
 
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);
@@ -175,13 +175,15 @@ export async function POST(request: Request) {
     );
 
     const staffId = staffResult.insertId;
-    const token = generateAccessToken({
-      userId,
-      businessId,
-      staffId,
-      role: "OWNER",
-    });
-
+    const token = generateAccessToken(
+      {
+        userId: Number(userId),
+        businessId: Number(businessId),
+        staffId: Number(staffId),
+        role: "OWNER",
+      },
+      auth.sessionId,
+    );
     await connection.commit();
 
     return NextResponse.json(

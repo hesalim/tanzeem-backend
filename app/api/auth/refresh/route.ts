@@ -115,12 +115,16 @@ export async function POST(request: Request) {
         );
       }
 
-      const token = generateAccessToken({
-        userId: user.id,
-        businessId: user.business_id,
-        staffId,
-        role: user.role,
-      });
+      const token = generateAccessToken(
+        {
+          userId: Number(user.id),
+          businessId:
+            user.business_id == null ? null : Number(user.business_id),
+          staffId,
+          role: user.role,
+        },
+        Number(session.id),
+      );
 
       const newRefreshToken = generateRefreshToken();
 

@@ -43,7 +43,19 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
 
   const [isBooking, setIsBooking] = useState(false);
   const [bookingError, setBookingError] = useState("");
-  const [bookingSuccess, setBookingSuccess] = useState(false);
+
+  const [bookingResult, setBookingResult] = useState<any | null>(null);
+
+  const [senderName, setSenderName] = useState("");
+  const [senderPhone, setSenderPhone] = useState("");
+  const [transactionReference, setTransactionReference] = useState("");
+
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const [paymentSubmitted, setPaymentSubmitted] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
+
+  const [paymentStatus, setPaymentStatus] = useState<any | null>(null);
+  const [isCheckingPaymentStatus, setIsCheckingPaymentStatus] = useState(false);
 
   async function selectService(service: Service) {
     setSelectedService(service);
@@ -135,13 +147,152 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
         return;
       }
 
-      setBookingSuccess(true);
+      setBookingResult(data);
     } catch {
       setBookingError("Something went wrong. Please try again.");
     } finally {
       setIsBooking(false);
     }
   }
+
+  async function submitPayment() {
+    if (!senderName.trim() || !transactionReference.trim()) {
+      setPaymentError("Sender name and transaction reference are required.");
+      return;
+    }
+
+    if (!bookingResult?.payment?.submissionToken) {
+      setPaymentError("Your booking security token is missing.");
+      return;
+    }
+
+    setPaymentError("");
+    setIsSubmittingPayment(true);
+
+    try {
+      const response = await fetch("/api/public/payments/submit", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Booking-Token": bookingResult.payment.submissionToken,
+        },
+        body: JSON.stringify({
+          senderName: senderName.trim(),
+          senderPhone: senderPhone.trim() || null,
+          transactionReference: transactionReference.trim(),
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setPaymentError(data.message ?? "Failed to submit payment.");
+        return;
+      }
+      setPaymentStatus(null);
+      setPaymentSubmitted(true);
+    } catch {
+      setPaymentError("Could not connect to the server.");
+    } finally {
+      setIsSubmittingPayment(false);
+    }
+  }
+
+  async function checkPaymentStatus() {
+    if (!bookingResult?.payment?.submissionToken) {
+      setPaymentError("Booking security token is missing.");
+      return;
+    }
+
+    setIsCheckingPaymentStatus(true);
+    setPaymentError("");
+
+    try {
+      const response = await fetch("/api/public/payments/status", {
+        method: "GET",
+        headers: {
+          "X-Booking-Token": bookingResult.payment.submissionToken,
+        },
+        cache: "no-store",
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setPaymentError(data.message ?? "Could not retrieve payment status.");
+        return;
+      }
+
+      setPaymentStatus(data);
+
+      if (data.paymentStatus === "COMPLETED") {
+        setPaymentSubmitted(true);
+      }
+    } catch {
+      setPaymentError("Could not connect to the server.");
+    } finally {
+      setIsCheckingPaymentStatus(false);
+    }
+  }
+
+  const paymentForm = (
+    <div style={{ marginTop: "24px", textAlign: "left" }}>
+      <h3>Submit your payment details</h3>
+
+      <label>Sender name *</label>
+      <input
+        value={senderName}
+        onChange={(e) => setSenderName(e.target.value)}
+        style={{
+          width: "100%",
+          padding: "12px",
+          marginBottom: "14px",
+        }}
+      />
+
+      <label>Sender phone number</label>
+      <input
+        type="tel"
+        value={senderPhone}
+        onChange={(e) => setSenderPhone(e.target.value)}
+        style={{
+          width: "100%",
+          padding: "12px",
+          marginBottom: "14px",
+        }}
+      />
+
+      <label>Whish transaction reference *</label>
+      <input
+        value={transactionReference}
+        onChange={(e) => setTransactionReference(e.target.value)}
+        style={{
+          width: "100%",
+          padding: "12px",
+          marginBottom: "14px",
+        }}
+      />
+
+      {paymentError && <p style={{ color: "#b42318" }}>{paymentError}</p>}
+
+      <button
+        type="button"
+        disabled={isSubmittingPayment}
+        onClick={submitPayment}
+        style={{
+          width: "100%",
+          padding: "14px",
+          background: "#1f1a17",
+          color: "#fff",
+          border: 0,
+          borderRadius: "999px",
+          cursor: "pointer",
+        }}
+      >
+        {isSubmittingPayment ? "Submitting..." : "Submit payment"}
+      </button>
+    </div>
+  );
 
   return (
     <div
@@ -401,7 +552,7 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                   ))}
                 </div>
               )}
-              {selectedSlot && !bookingSuccess && (
+              {selectedSlot && !bookingResult && (
                 <div
                   style={{
                     marginTop: "30px",
@@ -604,7 +755,7 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                 </div>
               )}
 
-              {bookingSuccess && (
+              {bookingResult && (
                 <div
                   style={{
                     marginTop: "30px",
@@ -615,23 +766,100 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                     textAlign: "center",
                   }}
                 >
-                  <h3
-                    style={{
-                      fontSize: "26px",
-                      marginBottom: "10px",
-                    }}
-                  >
-                    Appointment confirmed ✓
-                  </h3>
+                  {!bookingResult.payment ? (
+                    <>
+                      <h3>Appointment confirmed ✓</h3>
+                      <p>Your appointment has been booked successfully.</p>
+                    </>
+                  ) : (
+                    <>
+                      <h3>Complete your deposit payment</h3>
 
-                  <p
-                    style={{
-                      color: "#667066",
-                      margin: 0,
-                    }}
-                  >
-                    Your appointment has been booked successfully.
-                  </p>
+                      <p>Your appointment is reserved for 24 hours.</p>
+
+                      <div
+                        style={{
+                          background: "#fff",
+                          padding: "22px",
+                          borderRadius: "14px",
+                          marginTop: "20px",
+                        }}
+                      >
+                        <p>Required deposit</p>
+
+                        <h2>
+                          ${Number(bookingResult.payment.amount).toFixed(2)}
+                        </h2>
+
+                        <p>Send money to this Whish number:</p>
+
+                        <h3>{bookingResult.payment.recipientNumber}</h3>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigator.clipboard.writeText(
+                              bookingResult.payment.recipientNumber,
+                            )
+                          }
+                        >
+                          Copy Whish number
+                        </button>
+
+                        <p>
+                          You can also visit a Whish shop and provide this
+                          number and the exact amount.
+                        </p>
+                      </div>
+
+                      {paymentStatus?.paymentStatus === "COMPLETED" ? (
+                        <div style={{ marginTop: "24px" }}>
+                          <h3>Payment approved ✓</h3>
+                          <p>
+                            Your appointment is confirmed. We look forward to
+                            seeing you!
+                          </p>
+                        </div>
+                      ) : paymentStatus?.submissionStatus === "REJECTED" ? (
+                        <div style={{ marginTop: "24px", textAlign: "left" }}>
+                          <h3>Payment was rejected</h3>
+
+                          <p style={{ color: "#b42318" }}>
+                            {paymentStatus.rejectionReason ||
+                              "Please check your payment details and try again."}
+                          </p>
+
+                          <p>
+                            You can submit corrected payment information below.
+                          </p>
+
+                          {paymentForm}
+                        </div>
+                      ) : paymentSubmitted ||
+                        paymentStatus?.paymentStatus === "SUBMITTED" ? (
+                        <div style={{ marginTop: "24px" }}>
+                          <h3>Awaiting verification</h3>
+                          <p>
+                            Your payment details have been sent to the business.
+                          </p>
+
+                          <button
+                            type="button"
+                            disabled={isCheckingPaymentStatus}
+                            onClick={checkPaymentStatus}
+                          >
+                            {isCheckingPaymentStatus
+                              ? "Checking..."
+                              : "Check payment status"}
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ marginTop: "24px", textAlign: "left" }}>
+                          {paymentForm}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>

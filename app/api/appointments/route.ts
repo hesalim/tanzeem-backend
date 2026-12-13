@@ -31,7 +31,7 @@ function parseServiceIds(services: unknown) {
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
     if (auth.businessId == null) {
       return NextResponse.json(
@@ -136,7 +136,7 @@ export async function POST(request: Request) {
   const connection = await pool.getConnection();
 
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
     await requireActiveUser(auth);
     if (auth.businessId == null) {
       return NextResponse.json(

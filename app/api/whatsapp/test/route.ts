@@ -6,7 +6,7 @@ import { sendWhatsAppTemplate } from "@/lib/whatsapp";
 
 export async function POST(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
     requireOwner(auth);

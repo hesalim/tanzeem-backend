@@ -4,7 +4,7 @@ import { getAuthUser, requireOwner, requireActiveUser } from "@/lib/auth";
 
 export async function GET(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
 
@@ -61,7 +61,7 @@ FROM services
 
 export async function POST(request: Request) {
   try {
-    const auth = getAuthUser(request);
+    const auth = await getAuthUser(request);
 
     await requireActiveUser(auth);
 
@@ -86,10 +86,19 @@ export async function POST(request: Request) {
       deposit_amount = 0,
     } = body;
 
-    if (!name || price == null || duration_minutes == null || !booking_type) {
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      price == null ||
+      !Number.isFinite(Number(price)) ||
+      Number(price) < 0 ||
+      !Number.isInteger(Number(duration_minutes)) ||
+      Number(duration_minutes) <= 0 ||
+      !booking_type
+    ) {
       return NextResponse.json(
         {
-          message: "Name, price, duration and booking type are required",
+          message: "Name, valid price, duration and booking type are required",
         },
         { status: 400 },
       );
