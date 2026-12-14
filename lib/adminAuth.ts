@@ -8,7 +8,7 @@ export type AdminSession = {
 
 function readAdminToken(request: Request): string | null {
   const cookieHeader = request.headers.get("cookie") ?? "";
-  const match = cookieHeader.match(/(?:^|;\\s*)tanzeem_admin_session=([^;]+)/);
+  const match = cookieHeader.match(/(?:^|;\s*)tanzeem_admin_session=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : null;
 }
 
