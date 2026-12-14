@@ -49,7 +49,7 @@ export async function requireActiveUser(auth: AuthUser) {
       `,
       [auth.businessId],
     );
-    if (businessRows.length === 0) throw new Error("BUSINESS_INACTIVE");
+    if (businessRows.length === 0) throw new Error("ACCOUNT_INACTIVE");
   }
 
   if (auth.role === "STAFF") {
