@@ -19,7 +19,7 @@ export async function PATCH(
 
     const body = await request.json();
     const fields: string[] = [];
-    const values: unknown[] = [];
+    const values: any[] = [];
 
     const textFields: Record<string, string> = {
       name: "name",
