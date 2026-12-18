@@ -54,3 +54,29 @@ Run `database/migrations/2026_12_18_add_business_staff_limit.sql` once before us
 - Deactivated employees do not use a seat; reactivation is blocked when the business has no free seat.
 
 The allowance is a per-business operational limit. It is not yet connected to subscription plans or payment status.
+
+
+## 6. Manual business access expiry
+
+Run `database/migrations/2026_12_18_add_business_access_and_password_reset.sql` once, after the staff-limit migration.
+
+- New businesses require an access expiration date when created in the admin dashboard.
+- Existing businesses keep access until you assign an expiration date.
+- The admin can edit the date to renew access manually after payment.
+- Login and authenticated API requests check both business activation and expiration.
+- Expired businesses and their staff are denied access.
+- Clearing the date in the edit form removes automatic expiration; use this only intentionally.
+
+This is manual renewal management, not an automated payment or subscription billing system.
+
+## 7. Administrator password reset
+
+From the business list, use **Reset owner password**. From the team list, use **Reset password** for a staff account that has a linked login.
+
+- A cryptographically random temporary password is generated.
+- The password is hashed before storage.
+- The temporary password is returned once to the administrator to copy and deliver securely.
+- The user's token version is incremented, invalidating existing JWT sessions.
+- Staff records without a linked user login cannot have a login password reset.
+
+The administrator must keep the temporary password private and share it with the account holder through a secure channel. A forced change-at-next-login flow is not yet implemented.
