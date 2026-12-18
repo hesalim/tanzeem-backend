@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { getAuthUser, requireActiveUser, requireOwner } from "@/lib/auth";
+import { lockBusinessAndCheckStaffCapacity } from "@/lib/staffLimits";
 
 export async function GET(request: Request) {
   try {
@@ -75,80 +76,67 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const connection = await pool.getConnection();
+
   try {
     const auth = getAuthUser(request);
-
     await requireActiveUser(auth);
     requireOwner(auth);
 
     if (auth.businessId == null) {
-      return NextResponse.json(
-        { message: "Business setup is required" },
-        { status: 403 },
-      );
+      return NextResponse.json({ message: "Business setup is required" }, { status: 403 });
     }
 
     const body = await request.json();
+    const firstName = typeof body.firstName === "string" ? body.firstName.trim() : "";
+    const lastName = typeof body.lastName === "string" ? body.lastName.trim() : "";
+    const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+    const normalizedEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
 
-    const { firstName, lastName, phone, email } = body;
-
-    const normalizedEmail = email?.trim().toLowerCase();
-
-    if (!firstName || firstName.trim().length === 0) {
-      return NextResponse.json(
-        { message: "First name is required" },
-        { status: 400 },
-      );
+    if (!firstName) {
+      return NextResponse.json({ message: "First name is required" }, { status: 400 });
     }
-
     if (!normalizedEmail) {
+      return NextResponse.json({ message: "Email is required for staff login" }, { status: 400 });
+    }
+    if (!normalizedEmail.endsWith("@tanzeem.com")) {
+      return NextResponse.json({ message: "Email must use @tanzeem.com" }, { status: 400 });
+    }
+
+    await connection.beginTransaction();
+    const capacity = await lockBusinessAndCheckStaffCapacity(connection, auth.businessId);
+    if (!capacity.hasCapacity) {
+      await connection.rollback();
       return NextResponse.json(
-        { message: "Email is required for staff login" },
-        { status: 400 },
+        {
+          message: `Your business has reached its staff limit (${capacity.activeStaff}/${capacity.maxStaff}). Please contact Tanzeem to increase your allowance.`,
+          staffLimit: capacity.maxStaff,
+          activeStaff: capacity.activeStaff,
+        },
+        { status: 409 },
       );
     }
 
-    if (normalizedEmail && !normalizedEmail.endsWith("@tanzeem.com")) {
-      return NextResponse.json(
-        { message: "Email must use @tanzeem.com" },
-        { status: 400 },
-      );
-    }
-
-    const [result]: any = await pool.query(
+    const [result]: any = await connection.execute(
       `
-      INSERT INTO staff (
-        business_id,
-        user_id,
-        first_name,
-        last_name,
-        phone,
-        email,
-        is_owner,
-        is_active
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO staff (
+          business_id, user_id, first_name, last_name, phone, email, is_owner, is_active
+        )
+        VALUES (?, NULL, ?, ?, ?, ?, FALSE, TRUE)
       `,
-      [
-        auth.businessId,
-        null,
-        firstName.trim(),
-        lastName?.trim() || null,
-        phone?.trim() || null,
-        normalizedEmail,
-        false,
-        true,
-      ],
+      [auth.businessId, firstName, lastName || null, phone || null, normalizedEmail],
     );
 
+    await connection.commit();
     return NextResponse.json(
       {
         message: "Staff member created successfully",
-        staffId: result.insertId,
+        staffId: Number(result.insertId),
+        staffLimit: capacity.maxStaff,
+        activeStaff: capacity.activeStaff + 1,
+        availableSeats: capacity.available - 1,
       },
-      {
-        status: 201,
-      },
+      { status: 201 },
     );
   } catch (error: any) {
     if (error.message === "UNAUTHORIZED") {
