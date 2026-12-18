@@ -7,6 +7,7 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const connection = await pool.getConnection();
   try {
     await requireAdmin(request);
     const { id } = await params;
@@ -45,12 +46,22 @@ export async function PATCH(
       if (!Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
         return NextResponse.json({ message: "Staff allowance must be a whole number between 0 and 500" }, { status: 400 });
       }
-      const [countRows]: any = await pool.query(
+      await connection.beginTransaction();
+      const [businessRows]: any = await connection.query(
+        "SELECT id FROM businesses WHERE id = ? LIMIT 1 FOR UPDATE",
+        [businessId],
+      );
+      if (!businessRows.length) {
+        await connection.rollback();
+        return NextResponse.json({ message: "Business not found" }, { status: 404 });
+      }
+      const [countRows]: any = await connection.query(
         `SELECT COUNT(*) AS active_staff_count FROM staff WHERE business_id = ? AND is_owner = FALSE AND is_active = TRUE`,
         [businessId],
       );
       const activeStaff = Number(countRows[0]?.active_staff_count ?? 0);
       if (maxStaff < activeStaff) {
+        await connection.rollback();
         return NextResponse.json({ message: `This business already has ${activeStaff} active staff members. The allowance cannot be lower than the current active count.` }, { status: 409 });
       }
       fields.push("max_staff = ?");
@@ -67,7 +78,8 @@ export async function PATCH(
     }
 
     values.push(businessId);
-    const [result] = await pool.execute<ResultSetHeader>(
+    const executor = connection;
+    const [result] = await executor.execute<ResultSetHeader>(
       `UPDATE businesses SET ${fields.join(", ")}, updated_at = NOW() WHERE id = ?`,
       values,
     );
@@ -76,11 +88,15 @@ export async function PATCH(
       return NextResponse.json({ message: "Business not found" }, { status: 404 });
     }
 
+    if (connection) await connection.commit();
     return NextResponse.json({ message: "Business updated successfully" });
   } catch (error) {
+    try { await connection.rollback(); } catch {}
     const mapped = adminErrorResponse(error);
     if (mapped) return mapped;
     console.error("ADMIN BUSINESS UPDATE ERROR:", error);
     return NextResponse.json({ message: "Failed to update business" }, { status: 500 });
+  } finally {
+    connection.release();
   }
 }
