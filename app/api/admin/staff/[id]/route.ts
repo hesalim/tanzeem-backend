@@ -49,7 +49,7 @@ export async function PATCH(
     }
 
     const fields: string[] = [];
-    const values: unknown[] = [];
+    const values: any[] = [];
     const textFields: Record<string, string> = {
       firstName: "first_name",
       lastName: "last_name",
@@ -84,7 +84,7 @@ export async function PATCH(
 
     if (staff.user_id != null) {
       const userFields: string[] = [];
-      const userValues: unknown[] = [];
+      const userValues: any[] = [];
       for (const [key, column] of Object.entries(textFields)) {
         if (Object.prototype.hasOwnProperty.call(body, key)) {
           const value = body[key];
