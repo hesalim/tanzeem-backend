@@ -37,3 +37,20 @@ Deactivating a business is enforced by the shared `requireActiveUser` check, so 
 ## 4. Important
 
 This admin dashboard currently manages business records and staff access. Subscription billing, subscription history, and automatic renewal records are a separate next implementation phase; do not treat business activation as proof of payment.
+
+
+## 5. Per-business staff allowance
+
+Run `database/migrations/2026_12_18_add_business_staff_limit.sql` once before using the updated admin dashboard.
+
+- Each business has its own `max_staff` allowance.
+- The owner is excluded.
+- Only active, non-owner staff records count.
+- Existing businesses receive a default allowance of five additional employees.
+- When creating a business, set the allowance in the admin form.
+- The business list shows active employees / allowed employees.
+- Use Edit on a business to change its allowance.
+- The backend enforces the allowance for both owner-created and platform-admin-created staff.
+- Deactivated employees do not use a seat; reactivation is blocked when the business has no free seat.
+
+The allowance is a per-business operational limit. It is not yet connected to subscription plans or payment status.
