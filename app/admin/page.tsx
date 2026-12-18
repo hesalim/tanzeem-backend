@@ -2,7 +2,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
-type Business = { id:number; name:string; business_type:string|null; email:string|null; phone:string|null; is_active:number|boolean; staff_count:number; owner_name:string|null; owner_email:string|null; created_at:string };
+type Business = { id:number; name:string; business_type:string|null; email:string|null; phone:string|null; is_active:number|boolean; staff_count:number; max_staff:number; owner_name:string|null; owner_email:string|null; created_at:string };
 type Staff = { id:number; first_name:string; last_name:string|null; email:string|null; phone:string|null; is_owner:number|boolean; is_active:number|boolean; user_id:number|null };
 
 export default function AdminDashboardPage() {
@@ -51,7 +51,11 @@ export default function AdminDashboardPage() {
     if(phone===null)return;
     const email=window.prompt("Business email",b.email||"");
     if(email===null)return;
-    const response=await fetch("/api/admin/businesses/"+b.id,{method:"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,phone,email})});
+    const maxStaffText=window.prompt("Maximum additional active staff (owner excluded)",String(b.max_staff));
+    if(maxStaffText===null)return;
+    const maxStaff=Number(maxStaffText);
+    if(!Number.isInteger(maxStaff)||maxStaff<0||maxStaff>500){setError("Staff allowance must be a whole number between 0 and 500");return;}
+    const response=await fetch("/api/admin/businesses/"+b.id,{method:"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,phone,email,maxStaff})});
     if(!response.ok){const data=await response.json();setError(data.message||"Business update failed");return;}
     await load();
   }
@@ -134,7 +138,7 @@ export default function AdminDashboardPage() {
         <section className="panel" id="businesses">
           <div className="panel-heading"><div><h2>Businesses</h2><p>Your client organizations and their access.</p></div><input className="search-input" placeholder="Search businesses or owners" value={query} onChange={e=>setQuery(e.target.value)}/></div>
           {loading?<div className="empty-state">Loading your businesses…</div>:filtered.length===0?<div className="empty-state"><strong>No businesses found</strong><p>{query?"Try another search.":"Add your first client business to get started."}</p></div>:<div className="table-scroll"><table className="business-table"><thead><tr><th>BUSINESS</th><th>OWNER</th><th>TEAM</th><th>STATUS</th><th>CREATED</th><th></th></tr></thead><tbody>
-            {filtered.map(b=><tr key={b.id}><td><div className="business-cell"><span className="business-avatar">{b.name.slice(0,1).toUpperCase()}</span><div><strong>{b.name}</strong><small>{b.business_type||"Business"} · #{b.id}</small></div></div></td><td><strong>{b.owner_name||"Owner not linked"}</strong><small>{b.owner_email||b.email||"No email"}</small></td><td>{b.staff_count} <small>staff</small></td><td><span className={b.is_active?"status-pill active-status":"status-pill inactive-status"}>{b.is_active?"Active":"Suspended"}</span></td><td>{b.created_at?new Date(b.created_at).toLocaleDateString():"—"}</td><td><div className="row-actions"><button onClick={()=>void editBusiness(b)}>Edit</button><button onClick={()=>void openStaff(b)}>Manage team</button><button className="text-action" onClick={()=>void toggleBusiness(b)}>{b.is_active?"Suspend":"Reactivate"}</button></div></td></tr>)}
+            {filtered.map(b=><tr key={b.id}><td><div className="business-cell"><span className="business-avatar">{b.name.slice(0,1).toUpperCase()}</span><div><strong>{b.name}</strong><small>{b.business_type||"Business"} · #{b.id}</small></div></div></td><td><strong>{b.owner_name||"Owner not linked"}</strong><small>{b.owner_email||b.email||"No email"}</small></td><td><strong>{b.staff_count} / {b.max_staff}</strong><small>active / allowed</small></td><td><span className={b.is_active?"status-pill active-status":"status-pill inactive-status"}>{b.is_active?"Active":"Suspended"}</span></td><td>{b.created_at?new Date(b.created_at).toLocaleDateString():"—"}</td><td><div className="row-actions"><button onClick={()=>void editBusiness(b)}>Edit</button><button onClick={()=>void openStaff(b)}>Manage team</button><button className="text-action" onClick={()=>void toggleBusiness(b)}>{b.is_active?"Suspend":"Reactivate"}</button></div></td></tr>)}
           </tbody></table></div>}
         </section>
         <div className="admin-note"><strong>Subscription management is a separate phase.</strong> This first admin workspace manages business records and staff access. We will connect subscription plans, billing history and payment activation after this foundation is reviewed.</div>
@@ -147,6 +151,7 @@ export default function AdminDashboardPage() {
         <label>Business type<select name="businessType" required defaultValue=""><option value="" disabled>Select a type</option><option>Beauty salon</option><option>Hair salon</option><option>Barbershop</option><option>Beauty lounge</option><option>Spa & wellness</option><option>Other</option></select></label>
         <div className="form-grid"><label>Business phone<input name="businessPhone"/></label><label>Business email<input name="businessEmail" type="email"/></label></div>
         <label>Address<input name="address"/></label>
+        <label>Maximum additional active staff (owner excluded)<input name="maxStaff" type="number" min="0" max="500" defaultValue="5" required/><small>Only active non-owner employees count toward this allowance.</small></label>
         <div className="form-section-title">OWNER ACCOUNT</div>
         <div className="form-grid"><label>First name<input name="ownerFirstName" required/></label><label>Last name<input name="ownerLastName"/></label></div>
         <label>Owner email<input name="ownerEmail" type="email" required/></label>
