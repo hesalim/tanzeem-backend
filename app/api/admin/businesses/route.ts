@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     const maxStaff = Number(body.maxStaff ?? 5);
     const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt.trim() : "";
 
-    if (!name || !businessType || !ownerFirstName || !ownerEmail || password.length < 10 || !/^\\d{4}-\\d{2}-\\d{2}$/.test(expiresAt) || !Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
+    if (!name || !businessType || !ownerFirstName || !ownerEmail || password.length < 10 || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || !Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
       return NextResponse.json(
         { message: "Business name, type, owner name, owner email and a password of at least 10 characters are required" },
         { status: 400 },
