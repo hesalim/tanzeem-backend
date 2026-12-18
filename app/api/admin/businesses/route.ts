@@ -20,12 +20,14 @@ export async function GET(request: Request) {
           b.business_type,
           b.is_team_business,
           b.max_staff,
+          b.subscription_expires_at,
           b.is_active,
           b.created_at,
           (SELECT COUNT(*) FROM staff s WHERE s.business_id = b.id AND s.is_active = TRUE AND s.is_owner = FALSE) AS staff_count,
           (SELECT COUNT(*) FROM users u WHERE u.business_id = b.id AND u.is_active = TRUE) AS active_user_count,
           (SELECT CONCAT(u.first_name, ' ', COALESCE(u.last_name, '')) FROM users u WHERE u.business_id = b.id AND u.role = 'OWNER' ORDER BY u.id LIMIT 1) AS owner_name,
-          (SELECT u.email FROM users u WHERE u.business_id = b.id AND u.role = 'OWNER' ORDER BY u.id LIMIT 1) AS owner_email
+          (SELECT u.email FROM users u WHERE u.business_id = b.id AND u.role = 'OWNER' ORDER BY u.id LIMIT 1) AS owner_email,
+          (SELECT u.id FROM users u WHERE u.business_id = b.id AND u.role = 'OWNER' ORDER BY u.id LIMIT 1) AS owner_user_id
         FROM businesses b
         ORDER BY b.created_at DESC, b.id DESC
       `,
