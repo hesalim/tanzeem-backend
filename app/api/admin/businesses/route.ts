@@ -19,6 +19,7 @@ export async function GET(request: Request) {
           b.description,
           b.business_type,
           b.is_team_business,
+          b.max_staff,
           b.is_active,
           b.created_at,
           (SELECT COUNT(*) FROM staff s WHERE s.business_id = b.id AND s.is_active = TRUE AND s.is_owner = FALSE) AS staff_count,
@@ -53,8 +54,9 @@ export async function POST(request: Request) {
     const ownerEmail = typeof body.ownerEmail === "string" ? body.ownerEmail.trim().toLowerCase() : "";
     const ownerPhone = typeof body.ownerPhone === "string" ? body.ownerPhone.trim() : "";
     const password = typeof body.initialPassword === "string" ? body.initialPassword : "";
+    const maxStaff = Number(body.maxStaff ?? 5);
 
-    if (!name || !businessType || !ownerFirstName || !ownerEmail || password.length < 10) {
+    if (!name || !businessType || !ownerFirstName || !ownerEmail || password.length < 10 || !Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
       return NextResponse.json(
         { message: "Business name, type, owner name, owner email and a password of at least 10 characters are required" },
         { status: 400 },
@@ -76,9 +78,9 @@ export async function POST(request: Request) {
       `
         INSERT INTO businesses (
           name, phone, email, address, description,
-          business_type, is_team_business, is_active
+          business_type, is_team_business, max_staff, is_active
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)
       `,
       [
         name,
@@ -87,7 +89,8 @@ export async function POST(request: Request) {
         body.address?.trim() || null,
         body.description?.trim() || null,
         businessType,
-        Boolean(body.isTeamBusiness),
+        body.isTeamBusiness === "true" || body.isTeamBusiness === true,
+        maxStaff,
       ],
     );
 
