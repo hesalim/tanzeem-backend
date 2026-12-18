@@ -70,7 +70,7 @@ export async function PATCH(
 
     if (Object.prototype.hasOwnProperty.call(body, "expiresAt")) {
       const raw = body.expiresAt;
-      if (raw !== null && (typeof raw !== "string" || !/^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2})?$/.test(raw))) {
+      if (raw !== null && (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(raw))) {
         return NextResponse.json({ message: "Expiration must be a valid date" }, { status: 400 });
       }
       fields.push("subscription_expires_at = ?");
