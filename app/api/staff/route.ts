@@ -41,6 +41,10 @@ export async function GET(request: Request) {
 
     return NextResponse.json(rows);
   } catch (error: any) {
+    try { await connection.rollback(); } catch {}
+    if (error.message === "BUSINESS_NOT_FOUND_OR_INACTIVE") {
+      return NextResponse.json({ message: "Business is not available" }, { status: 403 });
+    }
     if (error.message === "UNAUTHORIZED") {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
@@ -174,5 +178,7 @@ export async function POST(request: Request) {
         status: 500,
       },
     );
+  } finally {
+    connection.release();
   }
-}
+}}
