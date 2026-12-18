@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { ResultSetHeader } from "mysql2/promise";
 import pool from "@/lib/db";
 import { adminErrorResponse, requireAdmin } from "@/lib/adminAuth";
+import { lockBusinessAndCheckStaffCapacity } from "@/lib/staffLimits";
 
 export async function PATCH(
   request: Request,
@@ -22,7 +23,7 @@ export async function PATCH(
     await connection.beginTransaction();
 
     const [rows]: any = await connection.query(
-      "SELECT id, user_id, is_owner FROM staff WHERE id = ? LIMIT 1 FOR UPDATE",
+      "SELECT id, business_id, user_id, is_owner, is_active FROM staff WHERE id = ? LIMIT 1",
       [staffId],
     );
 
@@ -32,6 +33,16 @@ export async function PATCH(
     }
 
     const staff = rows[0];
+    if (body.isActive === true && !Boolean(staff.is_active) && !Boolean(staff.is_owner)) {
+      const capacity = await lockBusinessAndCheckStaffCapacity(connection, Number(staff.business_id));
+      if (!capacity.hasCapacity) {
+        await connection.rollback();
+        return NextResponse.json(
+          { message: `This business has reached its staff limit (${capacity.activeStaff}/${capacity.maxStaff}). Increase the allowance before reactivating this employee.`, staffLimit: capacity.maxStaff, activeStaff: capacity.activeStaff },
+          { status: 409 },
+        );
+      }
+    }
     if (staff.is_owner && body.isActive === false) {
       await connection.rollback();
       return NextResponse.json({ message: "Deactivate the business instead of deactivating its owner record" }, { status: 400 });
