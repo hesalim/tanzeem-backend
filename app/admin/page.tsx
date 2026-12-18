@@ -16,6 +16,8 @@ export default function AdminDashboardPage() {
   const [query,setQuery] = useState("");
   const [showCreate,setShowCreate] = useState(false);
   const [showStaff,setShowStaff] = useState(false);
+  const [editingBusiness,setEditingBusiness] = useState<Business|null>(null);
+  const [editingStaff,setEditingStaff] = useState<Staff|null>(null);
   const [saving,setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -44,20 +46,26 @@ export default function AdminDashboardPage() {
     setStaff(await response.json());
   }
 
-  async function editBusiness(b:Business) {
-    const name=window.prompt("Business name",b.name);
-    if(name===null)return;
-    const phone=window.prompt("Business phone",b.phone||"");
-    if(phone===null)return;
-    const email=window.prompt("Business email",b.email||"");
-    if(email===null)return;
-    const maxStaffText=window.prompt("Maximum additional active staff (owner excluded)",String(b.max_staff));
-    if(maxStaffText===null)return;
-    const maxStaff=Number(maxStaffText);
-    if(!Number.isInteger(maxStaff)||maxStaff<0||maxStaff>500){setError("Staff allowance must be a whole number between 0 and 500");return;}
-    const response=await fetch("/api/admin/businesses/"+b.id,{method:"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,phone,email,maxStaff})});
-    if(!response.ok){const data=await response.json();setError(data.message||"Business update failed");return;}
-    await load();
+  async function editBusiness(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!editingBusiness)return;
+    setSaving(true);setError("");
+    const form=new FormData(event.currentTarget);
+    const payload={
+      name:String(form.get("name")||"").trim(),
+      phone:String(form.get("phone")||"").trim(),
+      email:String(form.get("email")||"").trim(),
+      maxStaff:Number(form.get("maxStaff")),
+    };
+    try {
+      const response=await fetch("/api/admin/businesses/"+editingBusiness.id,{method:"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.message||"Business update failed");
+      setEditingBusiness(null);
+      await load();
+    } catch(error) {
+      setError(error instanceof Error?error.message:"Business update failed");
+    } finally {setSaving(false);}
   }
 
   async function toggleBusiness(b:Business) {
@@ -68,18 +76,26 @@ export default function AdminDashboardPage() {
     await load();
   }
 
-  async function editStaff(member:Staff) {
-    const firstName=window.prompt("First name",member.first_name);
-    if(firstName===null)return;
-    const lastName=window.prompt("Last name",member.last_name||"");
-    if(lastName===null)return;
-    const phone=window.prompt("Phone",member.phone||"");
-    if(phone===null)return;
-    const email=window.prompt("Email",member.email||"");
-    if(email===null)return;
-    const response=await fetch("/api/admin/staff/"+member.id,{method:"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({firstName,lastName,phone,email})});
-    if(!response.ok){const data=await response.json();setError(data.message||"Staff update failed");return;}
-    if(selected)await openStaff(selected);
+  async function editStaff(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!editingStaff)return;
+    setSaving(true);setError("");
+    const form=new FormData(event.currentTarget);
+    const payload={
+      firstName:String(form.get("firstName")||"").trim(),
+      lastName:String(form.get("lastName")||"").trim(),
+      phone:String(form.get("phone")||"").trim(),
+      email:String(form.get("email")||"").trim(),
+    };
+    try {
+      const response=await fetch("/api/admin/staff/"+editingStaff.id,{method:"PATCH",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.message||"Staff update failed");
+      setEditingStaff(null);
+      if(selected)await openStaff(selected);
+    } catch(error) {
+      setError(error instanceof Error?error.message:"Staff update failed");
+    } finally {setSaving(false);}
   }
 
   async function toggleStaff(member:Staff) {
@@ -138,7 +154,7 @@ export default function AdminDashboardPage() {
         <section className="panel" id="businesses">
           <div className="panel-heading"><div><h2>Businesses</h2><p>Your client organizations and their access.</p></div><input className="search-input" placeholder="Search businesses or owners" value={query} onChange={e=>setQuery(e.target.value)}/></div>
           {loading?<div className="empty-state">Loading your businesses…</div>:filtered.length===0?<div className="empty-state"><strong>No businesses found</strong><p>{query?"Try another search.":"Add your first client business to get started."}</p></div>:<div className="table-scroll"><table className="business-table"><thead><tr><th>BUSINESS</th><th>OWNER</th><th>TEAM</th><th>STATUS</th><th>CREATED</th><th></th></tr></thead><tbody>
-            {filtered.map(b=><tr key={b.id}><td><div className="business-cell"><span className="business-avatar">{b.name.slice(0,1).toUpperCase()}</span><div><strong>{b.name}</strong><small>{b.business_type||"Business"} · #{b.id}</small></div></div></td><td><strong>{b.owner_name||"Owner not linked"}</strong><small>{b.owner_email||b.email||"No email"}</small></td><td><strong>{b.staff_count} / {b.max_staff}</strong><small>active / allowed</small></td><td><span className={b.is_active?"status-pill active-status":"status-pill inactive-status"}>{b.is_active?"Active":"Suspended"}</span></td><td>{b.created_at?new Date(b.created_at).toLocaleDateString():"—"}</td><td><div className="row-actions"><button onClick={()=>void editBusiness(b)}>Edit</button><button onClick={()=>void openStaff(b)}>Manage team</button><button className="text-action" onClick={()=>void toggleBusiness(b)}>{b.is_active?"Suspend":"Reactivate"}</button></div></td></tr>)}
+            {filtered.map(b=><tr key={b.id}><td><div className="business-cell"><span className="business-avatar">{b.name.slice(0,1).toUpperCase()}</span><div><strong>{b.name}</strong><small>{b.business_type||"Business"} · #{b.id}</small></div></div></td><td><strong>{b.owner_name||"Owner not linked"}</strong><small>{b.owner_email||b.email||"No email"}</small></td><td><strong>{b.staff_count} / {b.max_staff}</strong><small>active / allowed</small></td><td><span className={b.is_active?"status-pill active-status":"status-pill inactive-status"}>{b.is_active?"Active":"Suspended"}</span></td><td>{b.created_at?new Date(b.created_at).toLocaleDateString():"—"}</td><td><div className="row-actions"><button onClick={()=>setEditingBusiness(b)}>Edit</button><button onClick={()=>void openStaff(b)}>Manage team</button><button className="text-action" onClick={()=>void toggleBusiness(b)}>{b.is_active?"Suspend":"Reactivate"}</button></div></td></tr>)}
           </tbody></table></div>}
         </section>
         <div className="admin-note"><strong>Subscription management is a separate phase.</strong> This first admin workspace manages business records and staff access. We will connect subscription plans, billing history and payment activation after this foundation is reviewed.</div>
@@ -162,8 +178,23 @@ export default function AdminDashboardPage() {
       </form>
     </section></div>}
     {showStaff&&selected&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowStaff(false);}}><section className="modal-card wide-modal"><div className="modal-heading"><div><div className="eyebrow">BUSINESS / #{selected.id}</div><h2>{selected.name} team</h2><p>View and manage the people linked to this business.</p></div><button onClick={()=>setShowStaff(false)}>×</button></div>
-      <div className="staff-list">{staff.map(m=><div className="staff-row" key={m.id}><span className="staff-avatar">{m.first_name.slice(0,1).toUpperCase()}</span><div className="staff-info"><strong>{m.first_name} {m.last_name||""} {m.is_owner?<em>OWNER</em>:null}</strong><small>{m.email||m.phone||"No contact details"}{m.user_id?" · Login enabled":" · No login"}</small></div><span className={m.is_active?"status-pill active-status":"status-pill inactive-status"}>{m.is_active?"Active":"Inactive"}</span>{!m.is_owner&&<><button onClick={()=>void editStaff(m)}>Edit</button><button className="text-action" onClick={()=>void toggleStaff(m)}>{m.is_active?"Deactivate":"Reactivate"}</button></> }</div>)}</div>
+      <div className="staff-list">{staff.map(m=><div className="staff-row" key={m.id}><span className="staff-avatar">{m.first_name.slice(0,1).toUpperCase()}</span><div className="staff-info"><strong>{m.first_name} {m.last_name||""} {m.is_owner?<em>OWNER</em>:null}</strong><small>{m.email||m.phone||"No contact details"}{m.user_id?" · Login enabled":" · No login"}</small></div><span className={m.is_active?"status-pill active-status":"status-pill inactive-status"}>{m.is_active?"Active":"Inactive"}</span>{!m.is_owner&&<><button onClick={()=>setEditingStaff(m)}>Edit</button><button className="text-action" onClick={()=>void toggleStaff(m)}>{m.is_active?"Deactivate":"Reactivate"}</button></> }</div>)}</div>
       <form className="modal-form staff-create" onSubmit={createStaff}><div className="form-section-title">ADD TEAM MEMBER</div><div className="form-grid"><label>First name<input name="firstName" required/></label><label>Last name<input name="lastName"/></label></div><div className="form-grid"><label>Email<input name="email" type="email"/></label><label>Phone<input name="phone"/></label></div><label>Initial password (optional)<input name="password" type="password" minLength={10}/><small>Leave blank to create a staff record without login access. If provided, email and a 10-character password are required.</small></label><div className="modal-actions"><button className="primary-button" disabled={saving}>{saving?"Adding…":"Add team member"}</button></div></form>
+    </section></div>}
+    {editingBusiness&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!saving)setEditingBusiness(null);}}><section className="modal-card"><div className="modal-heading"><div><div className="eyebrow">BUSINESS / #{editingBusiness.id}</div><h2>Edit business</h2><p>Update business details and its employee allowance.</p></div><button type="button" onClick={()=>setEditingBusiness(null)} disabled={saving}>×</button></div>
+      <form className="modal-form" onSubmit={editBusiness}>
+        <label>Business name<input name="name" defaultValue={editingBusiness.name} required/></label>
+        <div className="form-grid"><label>Business phone<input name="phone" defaultValue={editingBusiness.phone||""}/></label><label>Business email<input name="email" type="email" defaultValue={editingBusiness.email||""}/></label></div>
+        <label>Maximum additional active staff<input name="maxStaff" type="number" min="0" max="500" defaultValue={editingBusiness.max_staff} required/><small>The owner is excluded. The allowance cannot be lower than the current active employee count ({editingBusiness.staff_count}).</small></label>
+        <div className="modal-actions"><button type="button" className="quiet-button" onClick={()=>setEditingBusiness(null)} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save business changes"}</button></div>
+      </form>
+    </section></div>}
+    {editingStaff&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!saving)setEditingStaff(null);}}><section className="modal-card"><div className="modal-heading"><div><div className="eyebrow">TEAM MEMBER / #{editingStaff.id}</div><h2>Edit staff member</h2><p>Update this employee's contact information.</p></div><button type="button" onClick={()=>setEditingStaff(null)} disabled={saving}>×</button></div>
+      <form className="modal-form" onSubmit={editStaff}>
+        <div className="form-grid"><label>First name<input name="firstName" defaultValue={editingStaff.first_name} required/></label><label>Last name<input name="lastName" defaultValue={editingStaff.last_name||""}/></label></div>
+        <div className="form-grid"><label>Phone<input name="phone" defaultValue={editingStaff.phone||""}/></label><label>Email<input name="email" type="email" defaultValue={editingStaff.email||""}/></label></div>
+        <div className="modal-actions"><button type="button" className="quiet-button" onClick={()=>setEditingStaff(null)} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save staff changes"}</button></div>
+      </form>
     </section></div>}
   </main>;
 }
