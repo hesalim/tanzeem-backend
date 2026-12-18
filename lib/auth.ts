@@ -5,6 +5,7 @@ export type AuthUser = {
   businessId: number | null;
   staffId: number | null;
   role: string;
+  tokenVersion?: number;
 };
 
 export function getAuthUser(request: Request): AuthUser {
@@ -29,15 +30,17 @@ export function requireOwner(auth: AuthUser) {
 export async function requireActiveUser(auth: AuthUser) {
   const [rows]: any = await pool.query(
     `
-      SELECT id, is_active
+      SELECT id, is_active, token_version
       FROM users
       WHERE id = ? AND is_active = TRUE
+          AND (subscription_expires_at IS NULL OR subscription_expires_at > NOW())
       LIMIT 1
     `,
     [auth.userId],
   );
 
   if (rows.length === 0) throw new Error("ACCOUNT_INACTIVE");
+  if (Number(auth.tokenVersion ?? 0) !== Number(rows[0].token_version ?? 0)) throw new Error("UNAUTHORIZED");
 
   if (auth.businessId != null) {
     const [businessRows]: any = await pool.query(
