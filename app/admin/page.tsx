@@ -75,7 +75,7 @@ export default function AdminDashboardPage() {
     const response=await fetch("/api/admin/users/"+userId+"/reset-password",{method:"POST",credentials:"include"});
     const data=await response.json();
     if(!response.ok){setError(data.message||"Password reset failed");return;}
-    window.alert("Temporary password for "+label+":\\n\\n"+data.temporaryPassword+"\\n\\nCopy it now and share it securely. It will not be shown again.");
+    window.alert("Temporary password for "+label+":\n\n"+data.temporaryPassword+"\n\nCopy it now and share it securely. It will not be shown again.");
   }
 
   async function toggleBusiness(b:Business) {
