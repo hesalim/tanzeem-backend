@@ -40,6 +40,23 @@ export async function PATCH(
       }
     }
 
+    if (Object.prototype.hasOwnProperty.call(body, "maxStaff")) {
+      const maxStaff = Number(body.maxStaff);
+      if (!Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
+        return NextResponse.json({ message: "Staff allowance must be a whole number between 0 and 500" }, { status: 400 });
+      }
+      const [countRows]: any = await pool.query(
+        `SELECT COUNT(*) AS active_staff_count FROM staff WHERE business_id = ? AND is_owner = FALSE AND is_active = TRUE`,
+        [businessId],
+      );
+      const activeStaff = Number(countRows[0]?.active_staff_count ?? 0);
+      if (maxStaff < activeStaff) {
+        return NextResponse.json({ message: `This business already has ${activeStaff} active staff members. The allowance cannot be lower than the current active count.` }, { status: 409 });
+      }
+      fields.push("max_staff = ?");
+      values.push(maxStaff);
+    }
+
     if (typeof body.isActive === "boolean") {
       fields.push("is_active = ?");
       values.push(body.isActive);
