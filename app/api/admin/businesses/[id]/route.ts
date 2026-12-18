@@ -68,6 +68,15 @@ export async function PATCH(
       values.push(maxStaff);
     }
 
+    if (Object.prototype.hasOwnProperty.call(body, "expiresAt")) {
+      const raw = body.expiresAt;
+      if (raw !== null && (typeof raw !== "string" || !/^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2})?$/.test(raw))) {
+        return NextResponse.json({ message: "Expiration must be a valid date" }, { status: 400 });
+      }
+      fields.push("subscription_expires_at = ?");
+      values.push(raw === null || raw === "" ? null : raw.length === 10 ? raw + " 23:59:59" : raw.replace("T", " ") + ":00");
+    }
+
     if (typeof body.isActive === "boolean") {
       fields.push("is_active = ?");
       values.push(body.isActive);
