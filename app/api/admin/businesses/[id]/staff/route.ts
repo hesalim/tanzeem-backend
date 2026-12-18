@@ -3,6 +3,7 @@ import type { ResultSetHeader } from "mysql2/promise";
 import bcrypt from "bcryptjs";
 import pool from "@/lib/db";
 import { adminErrorResponse, requireAdmin } from "@/lib/adminAuth";
+import { lockBusinessAndCheckStaffCapacity } from "@/lib/staffLimits";
 
 export async function GET(
   request: Request,
@@ -82,6 +83,15 @@ export async function POST(
     if (!businessRows.length) {
       await connection.rollback();
       return NextResponse.json({ message: "Business not found" }, { status: 404 });
+    }
+
+    const capacity = await lockBusinessAndCheckStaffCapacity(connection, businessId);
+    if (!capacity.hasCapacity) {
+      await connection.rollback();
+      return NextResponse.json(
+        { message: `This business has reached its staff limit (${capacity.activeStaff}/${capacity.maxStaff}). Increase the allowance before adding another employee.`, staffLimit: capacity.maxStaff, activeStaff: capacity.activeStaff },
+        { status: 409 },
+      );
     }
 
     let userId: number | null = null;
