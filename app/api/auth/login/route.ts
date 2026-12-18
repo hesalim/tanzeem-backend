@@ -32,7 +32,8 @@ export async function POST(request: Request) {
         phone,
         password_hash,
         role,
-        is_active
+        is_active,
+        token_version
       FROM users
       WHERE email = ?
       LIMIT 1
@@ -75,6 +76,16 @@ export async function POST(request: Request) {
           status: 401,
         },
       );
+    }
+
+    if (user.business_id != null) {
+      const [businessRows]: any = await pool.query(
+        `SELECT id FROM businesses WHERE id = ? AND is_active = TRUE AND (subscription_expires_at IS NULL OR subscription_expires_at > NOW()) LIMIT 1`,
+        [user.business_id],
+      );
+      if (businessRows.length === 0) {
+        return NextResponse.json({ message: "This business subscription has expired or access is suspended" }, { status: 403 });
+      }
     }
 
     let staffId = null;
@@ -130,6 +141,7 @@ export async function POST(request: Request) {
         role: user.role,
         businessId: user.business_id,
         staffId,
+        tokenVersion: Number(user.token_version ?? 0),
       },
 
       needsBusinessSetup: user.business_id == null,
