@@ -33,7 +33,6 @@ export async function requireActiveUser(auth: AuthUser) {
       SELECT id, is_active, token_version
       FROM users
       WHERE id = ? AND is_active = TRUE
-          AND (subscription_expires_at IS NULL OR subscription_expires_at > NOW())
       LIMIT 1
     `,
     [auth.userId],
@@ -48,6 +47,7 @@ export async function requireActiveUser(auth: AuthUser) {
         SELECT id
         FROM businesses
         WHERE id = ? AND is_active = TRUE
+          AND (subscription_expires_at IS NULL OR subscription_expires_at > NOW())
         LIMIT 1
       `,
       [auth.businessId],
