@@ -12,6 +12,7 @@ export type AvailableSlot = {
   endTime: string;
   startAt: string;
   endAt: string;
+  remainingParticipants?: number;
 };
 
 export const SLOT_INTERVAL_MINUTES = 5;
@@ -35,7 +36,9 @@ export type TimeOffPeriod = MinutePeriod & {
 export type ScheduleContext = {
   date: string;
   availablePeriods: MinutePeriod[];
-  appointmentPeriods: MinutePeriod[];
+  appointmentPeriods: AppointmentPeriod[];
+  excludedAppointment?: AppointmentPeriod;
+  publicSession?: PublicSessionRequest;
   timeOffPeriods: TimeOffPeriod[];
   blockedPeriods: MinutePeriod[];
   reason?: SlotUnavailabilityReason;
@@ -51,6 +54,20 @@ type StaffAvailabilityRow = RowDataPacket & {
   is_working: number | boolean;
   start_time: string | null;
   end_time: string | null;
+};
+
+export type PublicSessionRequest = {
+  serviceId: number;
+  capacity: number;
+  participantCount: number;
+};
+
+export type AppointmentPeriod = MinutePeriod & {
+  id: number;
+  sessionType: "PRIVATE" | "PUBLIC";
+  serviceId: number | null;
+  capacity: number | null;
+  participantCount: number;
 };
 
 type AppointmentRangeRow = RowDataPacket & {
@@ -94,6 +111,7 @@ export async function loadScheduleContext(
     staffId: number;
     date: string;
     excludeAppointmentId?: number | null;
+    publicSession?: PublicSessionRequest;
   },
 ): Promise<ScheduleContext> {
   const { businessId, staffId, date } = input;
@@ -196,19 +214,25 @@ export async function loadScheduleContext(
   const dayStart = `${date} 00:00:00`;
   const nextDayStart = `${nextDate} 00:00:00`;
 
-  const appointmentRows = await queryRows<AppointmentRangeRow>(
+  const appointmentRows = await queryRows<AppointmentRangeRow & {
+    id: number; session_type: "PRIVATE" | "PUBLIC"; service_id: number | null;
+    max_participants: number | null; participant_count: number;
+  }>(
     executor,
     `
       SELECT
         TIMESTAMPDIFF(MINUTE, ?, start_at) AS start_minute,
-        TIMESTAMPDIFF(MINUTE, ?, end_at) AS end_minute
+        TIMESTAMPDIFF(MINUTE, ?, end_at) AS end_minute,
+        id, session_type, max_participants, participant_count,
+        (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(aps.service_id) END
+         FROM appointment_services aps WHERE aps.appointment_id = appointments.id) AS service_id
       FROM appointments
       WHERE business_id = ?
         AND staff_id = ?
-        AND status <> 'CANCELLED'
+        AND status NOT IN ('CANCELLED', 'EXPIRED')
+        AND (status <> 'PENDING_DEPOSIT' OR reservation_expires_at IS NULL OR reservation_expires_at > NOW())
         AND start_at < ?
         AND end_at > ?
-        AND (? IS NULL OR id <> ?)
     `,
     [
       dayStart,
@@ -217,8 +241,6 @@ export async function loadScheduleContext(
       staffId,
       nextDayStart,
       dayStart,
-      excludeAppointmentId,
-      excludeAppointmentId,
     ],
   );
 
@@ -245,9 +267,17 @@ export async function loadScheduleContext(
     [dayStart, dayStart, dayStart, nextDayStart, staffId, nextDayStart, dayStart],
   );
 
-  const appointmentPeriods = appointmentRows
-    .map(toMinutePeriod)
-    .filter((period): period is MinutePeriod => period != null);
+  const allAppointments: AppointmentPeriod[] = appointmentRows.flatMap((row) => {
+    const period = toMinutePeriod(row);
+    return period ? [{
+      ...period, id: Number(row.id), sessionType: row.session_type,
+      serviceId: row.service_id == null ? null : Number(row.service_id),
+      capacity: row.max_participants == null ? null : Number(row.max_participants),
+      participantCount: Number(row.participant_count),
+    }] : [];
+  });
+  const appointmentPeriods = allAppointments.filter(a => a.id !== excludeAppointmentId);
+  const excludedAppointment = allAppointments.find(a => a.id === excludeAppointmentId);
 
   const timeOffPeriods: TimeOffPeriod[] = timeOffRows.flatMap((row) => {
     const period = toMinutePeriod(row);
@@ -269,7 +299,28 @@ export async function loadScheduleContext(
     appointmentPeriods,
     timeOffPeriods,
     blockedPeriods: [...appointmentPeriods, ...timeOffPeriods],
+    excludedAppointment,
+    publicSession: input.publicSession,
   };
+}
+
+// The first active booking fixes the capacity of that exact public session.
+export function sessionAvailability(context: ScheduleContext, requested: MinutePeriod) {
+  const overlaps = context.appointmentPeriods.filter(a => periodsOverlap(a, requested));
+  const session = context.publicSession;
+  if (!session) return { ok: overlaps.length === 0, capacity: null, remaining: null };
+  const matches = (a: AppointmentPeriod) =>
+    a.sessionType === "PUBLIC" && a.serviceId === session.serviceId &&
+    a.start === requested.start && a.end === requested.end &&
+    a.capacity != null && Number.isInteger(a.capacity) && a.capacity > 0;
+  if (overlaps.some(a => !matches(a))) return { ok: false, capacity: null, remaining: 0 };
+  const anchors = [...overlaps];
+  if (context.excludedAppointment && matches(context.excludedAppointment)) {
+    anchors.push(context.excludedAppointment);
+  }
+  const capacity = anchors.length ? Math.min(...anchors.map(a => a.capacity!)) : session.capacity;
+  const remaining = Math.max(0, capacity - overlaps.reduce((sum, a) => sum + a.participantCount, 0));
+  return { ok: remaining >= session.participantCount, capacity, remaining };
 }
 
 export function generateSlotStartMinutes(
@@ -289,6 +340,7 @@ export function generateSlotStartMinutes(
   }
 
   for (const appointment of context.appointmentPeriods) {
+    if (context.publicSession) candidateStarts.add(appointment.start);
     const appointmentEnd = appointment.end;
     const fits = context.availablePeriods.some(
       (period) =>
@@ -309,7 +361,8 @@ export function generateSlotStartMinutes(
 
     return (
       fitsWorkingPeriod(requested, context.availablePeriods) &&
-      !context.blockedPeriods.some((blocked) => periodsOverlap(requested, blocked))
+      !context.timeOffPeriods.some((blocked) => periodsOverlap(requested, blocked)) &&
+      sessionAvailability(context, requested).ok
     );
   });
 }
@@ -328,6 +381,7 @@ export function generateAvailableSlots(
       endTime,
       startAt: `${context.date}T${startTime}:00`,
       endAt: `${context.date}T${endTime}:00`,
+      ...(context.publicSession ? { remainingParticipants: sessionAvailability(context, { start: slotStart, end: slotEnd }).remaining ?? 0 } : {}),
     };
   });
 }
@@ -371,7 +425,7 @@ export function evaluateRequestedSlot(
     return { ok: false, code: "TIME_OFF", timeOffReason: timeOff.reason };
   }
 
-  if (context.appointmentPeriods.some((period) => periodsOverlap(requested, period))) {
+  if (!sessionAvailability(context, requested).ok) {
     return { ok: false, code: "CONFLICT" };
   }
 
