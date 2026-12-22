@@ -25,6 +25,7 @@ export async function GET(request: Request) {
         price,
         duration_minutes,
         booking_type,
+        session_type,
         max_participants,
         is_active
       FROM services
@@ -81,6 +82,7 @@ export async function POST(request: Request) {
       duration_minutes,
       booking_type,
       max_participants,
+      session_type = "PRIVATE",
     } = body;
 
     if (!name || price == null || duration_minutes == null || !booking_type) {
@@ -101,24 +103,18 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      booking_type === "GROUP" &&
-      (!max_participants || max_participants <= 0)
-    ) {
-      return NextResponse.json(
-        {
-          message: "Maximum participants is required for group services",
-        },
-        { status: 400 },
-      );
-    }
-    let normalizedMaxParticipants = null;
-
-    if (booking_type === "GROUP") {
-      normalizedMaxParticipants = max_participants;
+    if (!["PRIVATE", "PUBLIC"].includes(session_type)) {
+      return NextResponse.json({ message: "Invalid session type" }, { status: 400 });
     }
 
-    if (booking_type === "COUPLE") {
+    let normalizedMaxParticipants: number | null = null;
+    if (booking_type === "GROUP" || session_type === "PUBLIC") {
+      const capacity = Number(max_participants);
+      if (!Number.isInteger(capacity) || capacity < (booking_type === "COUPLE" ? 2 : 1) || capacity > 2147483647) {
+        return NextResponse.json({ message: "Invalid maximum participants" }, { status: 400 });
+      }
+      normalizedMaxParticipants = capacity;
+    } else if (booking_type === "COUPLE") {
       normalizedMaxParticipants = 2;
     }
     const [result]: any = await pool.query(
@@ -130,10 +126,11 @@ export async function POST(request: Request) {
         price,
         duration_minutes,
         booking_type,
+        session_type,
         max_participants,
         is_active
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)
       `,
       [
         auth.businessId,
@@ -142,6 +139,7 @@ export async function POST(request: Request) {
         price,
         duration_minutes,
         booking_type,
+        session_type,
         normalizedMaxParticipants,
       ],
     );
