@@ -3,6 +3,7 @@ import { BookingError } from "@/lib/booking/errors";
 import {
   evaluateRequestedSlot,
   loadScheduleContext,
+  sessionAvailability,
   type SlotRejectionCode,
 } from "@/lib/scheduling/schedule";
 import { queryRows, type SqlExecutor } from "@/lib/scheduling/sql";
@@ -17,6 +18,8 @@ export type ValidatedBookingService = {
   price: number;
   durationMinutes: number;
   bookingType: "INDIVIDUAL" | "GROUP" | "COUPLE";
+  sessionType: "PRIVATE" | "PUBLIC";
+  maxParticipants: number | null;
 };
 
 export type ValidatedIndividualBooking = {
@@ -29,6 +32,8 @@ export type ValidatedIndividualBooking = {
   startAt: string;
   endAt: string;
   services: ValidatedBookingService[];
+  sessionType: "PRIVATE" | "PUBLIC";
+  maxParticipants: number | null;
 };
 
 type ServiceRow = RowDataPacket & {
@@ -36,6 +41,8 @@ type ServiceRow = RowDataPacket & {
   price: number | string;
   duration_minutes: number | string;
   booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
+  session_type: "PRIVATE" | "PUBLIC";
+  max_participants: number | null;
 };
 
 type AssignmentRow = RowDataPacket & {
@@ -115,6 +122,7 @@ export async function resolveAssignedServices(
   }
 
   const uniqueIds = [...new Set(serviceIds)];
+  if (uniqueIds.length !== serviceIds.length) throw new BookingError("INVALID_SERVICE", "Duplicate services are not allowed", 400);
   const placeholders = uniqueIds.map(() => "?").join(", ");
 
   const staffRows = await queryRows<RowDataPacket>(
@@ -141,7 +149,7 @@ export async function resolveAssignedServices(
   id,
   price,
   duration_minutes,
-  booking_type
+  booking_type, session_type, max_participants
 FROM services
       WHERE business_id = ?
         AND is_active = TRUE
@@ -189,6 +197,8 @@ FROM services
         price: Number(row.price),
         durationMinutes: Number(row.duration_minutes),
         bookingType: row.booking_type,
+        sessionType: row.session_type,
+        maxParticipants: row.max_participants == null ? null : Number(row.max_participants),
       },
     ]),
   );
@@ -246,6 +256,15 @@ export async function validateIndividualBooking(
     );
   }
 
+  const publicService = services.find(s => s.sessionType === "PUBLIC");
+  if (services.length > 1 && services.some(s => s.sessionType === "PUBLIC" || s.bookingType !== "INDIVIDUAL")) {
+    throw new BookingError("INVALID_SERVICE", "Public, group and couple bookings must contain one service", 400);
+  }
+
+  if (publicService && (!Number.isInteger(publicService.maxParticipants) || publicService.maxParticipants! < 1)) {
+    throw new BookingError("INVALID_PARTICIPANT_COUNT", "Public service has no valid capacity", 400);
+  }
+
   let totalPrice = 0;
 
   for (const service of services) {
@@ -263,6 +282,9 @@ export async function validateIndividualBooking(
     }
 
     if (service.bookingType === "GROUP") {
+      if (!publicService && (!service.maxParticipants || participantCount > service.maxParticipants)) {
+        throw new BookingError("INVALID_PARTICIPANT_COUNT", "Participant count exceeds service capacity", 400);
+      }
       totalPrice += service.price * participantCount;
       continue;
     }
@@ -301,6 +323,7 @@ export async function validateIndividualBooking(
     staffId: input.staffId,
     date: parsedStart.date,
     excludeAppointmentId: input.excludeAppointmentId,
+    ...(publicService ? { publicSession: { serviceId: publicService.serviceId, capacity: publicService.maxParticipants!, participantCount } } : {}),
   });
 
   const evaluation = evaluateRequestedSlot(
@@ -323,5 +346,7 @@ export async function validateIndividualBooking(
     startAt: formatMysqlDateTime(parsedStart.date, parsedStart.totalMinutes),
     endAt: formatMysqlDateTime(end.date, end.minutes),
     services,
+    sessionType: publicService ? "PUBLIC" : "PRIVATE",
+    maxParticipants: publicService ? sessionAvailability(context, { start: parsedStart.totalMinutes, end: end.minutes }).capacity : (services.length === 1 ? services[0].maxParticipants : null),
   };
 }
