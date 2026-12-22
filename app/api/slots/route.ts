@@ -7,6 +7,9 @@ import { getAvailableSlots } from "@/lib/scheduling/getAvailableSlots";
 type ServiceRow = RowDataPacket & {
   id: number;
   duration_minutes: number;
+  booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
+  session_type: "PRIVATE" | "PUBLIC";
+  max_participants: number | null;
 };
 
 type AssignmentRow = RowDataPacket & {
@@ -128,7 +131,7 @@ export async function GET(request: Request) {
       `
       SELECT
         id,
-        duration_minutes
+        duration_minutes, booking_type, session_type, max_participants
       FROM services
       WHERE business_id = ?
         AND is_active = TRUE
@@ -187,11 +190,24 @@ export async function GET(request: Request) {
       durationMinutes += duration;
     }
 
+    const publicService = serviceRows.find(s => s.session_type === "PUBLIC");
+    if (serviceRows.length > 1 && serviceRows.some(s => s.session_type === "PUBLIC" || s.booking_type !== "INDIVIDUAL")) {
+      return NextResponse.json({ message: "Public, group and couple bookings must contain one service" }, { status: 400 });
+    }
+    const count = Number(searchParams.get("participantCount") ?? (serviceRows[0].booking_type === "COUPLE" ? 2 : 1));
+    if (!Number.isInteger(count) || count < 1 || (serviceRows[0].booking_type === "COUPLE" && count !== 2) ||
+        (serviceRows[0].booking_type === "INDIVIDUAL" && count !== 1)) {
+      return NextResponse.json({ message: "Invalid participant count" }, { status: 400 });
+    }
+    if (publicService && (!Number.isInteger(Number(publicService.max_participants)) || Number(publicService.max_participants) < 1)) {
+      return NextResponse.json({ message: "Public service has no valid capacity" }, { status: 400 });
+    }
     const result = await getAvailableSlots({
       businessId,
       staffId,
       date,
       durationMinutes,
+      ...(publicService ? { publicSession: { serviceId: Number(publicService.id), capacity: Number(publicService.max_participants), participantCount: count } } : {}),
       excludeAppointmentId,
     });
 
