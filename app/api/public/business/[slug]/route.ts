@@ -59,6 +59,7 @@ export async function GET(
   duration_minutes,
   price,
   booking_type,
+  session_type,
   max_participants
 FROM services
       WHERE business_id = ?
