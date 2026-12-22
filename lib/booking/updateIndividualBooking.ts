@@ -57,6 +57,8 @@ SET
   end_at = ?,
   total_price = ?,
   participant_count = ?,
+  session_type = ?,
+  max_participants = ?,
   notes = ?
 WHERE id = ?
   AND business_id = ?
@@ -68,6 +70,8 @@ WHERE id = ?
       validated.endAt,
       validated.totalPrice,
       input.participantCount ?? 1,
+      validated.sessionType,
+      validated.maxParticipants,
       input.notes,
       input.appointmentId,
       input.businessId,
