@@ -31,6 +31,7 @@ export async function PUT(
       duration_minutes,
       booking_type,
       max_participants,
+      session_type: requestedSessionType,
     } = body;
 
     if (!name || price == null || duration_minutes == null || !booking_type) {
@@ -51,27 +52,34 @@ export async function PUT(
       );
     }
 
-    if (
-      booking_type === "GROUP" &&
-      (!max_participants || max_participants <= 0)
-    ) {
-      return NextResponse.json(
-        {
-          message: "Maximum participants is required for group services",
-        },
-        { status: 400 },
-      );
+    const [existing]: any = await pool.query(
+      "SELECT session_type, max_participants FROM services WHERE id = ? AND business_id = ? AND is_active = TRUE",
+      [id, auth.businessId],
+    );
+    if (!existing.length) {
+      return NextResponse.json({ message: "Service not found" }, { status: 404 });
     }
-    let normalizedMaxParticipants = null;
-
-    if (booking_type === "GROUP") {
-      normalizedMaxParticipants = max_participants;
+    const session_type = requestedSessionType === undefined
+      ? existing[0].session_type : requestedSessionType;
+    if (requestedSessionType === undefined && session_type === "PUBLIC") {
+      // Older clients cannot edit public service settings safely.
+      return NextResponse.json({ message: "Update the app to edit public services" }, { status: 400 });
     }
 
-    if (booking_type === "COUPLE") {
+    if (!["PRIVATE", "PUBLIC"].includes(session_type)) {
+      return NextResponse.json({ message: "Invalid session type" }, { status: 400 });
+    }
+
+    let normalizedMaxParticipants: number | null = null;
+    if (booking_type === "GROUP" || session_type === "PUBLIC") {
+      const capacity = Number(max_participants);
+      if (!Number.isInteger(capacity) || capacity < (booking_type === "COUPLE" ? 2 : 1) || capacity > 2147483647) {
+        return NextResponse.json({ message: "Invalid maximum participants" }, { status: 400 });
+      }
+      normalizedMaxParticipants = capacity;
+    } else if (booking_type === "COUPLE") {
       normalizedMaxParticipants = 2;
     }
-
     const [result]: any = await pool.query(
       `
       UPDATE services
@@ -81,6 +89,7 @@ export async function PUT(
         price = ?,
         duration_minutes = ?,
         booking_type = ?,
+        session_type = ?,
         max_participants = ?
       WHERE id = ?
         AND business_id = ?
@@ -92,6 +101,7 @@ export async function PUT(
         price,
         duration_minutes,
         booking_type,
+        session_type,
         normalizedMaxParticipants,
         id,
         auth.businessId,
