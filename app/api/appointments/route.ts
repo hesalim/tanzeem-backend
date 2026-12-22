@@ -53,6 +53,8 @@ export async function GET(request: Request) {
         a.status,
         a.total_price,
         a.participant_count,
+        a.session_type,
+        a.max_participants,
         a.notes,
         a.created_by_user_id,
 
@@ -107,11 +109,13 @@ export async function GET(request: Request) {
   s.id,
   s.name,
   s.booking_type,
-  s.max_participants,
+  CASE WHEN a.session_type = 'PUBLIC' THEN a.max_participants ELSE s.max_participants END AS max_participants,
+  a.session_type,
   aps.price,
   aps.duration_minutes
 
         FROM appointment_services aps
+        JOIN appointments a ON a.id = aps.appointment_id
 
         JOIN services s
           ON s.id = aps.service_id
@@ -183,107 +187,6 @@ export async function POST(request: Request) {
         { message: "Invalid participant count" },
         { status: 400 },
       );
-    }
-
-    const placeholders = serviceIds.map(() => "?").join(", ");
-
-    const [serviceRows] = await connection.query<
-      (RowDataPacket & {
-        id: number;
-        booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
-        max_participants: number | null;
-      })[]
-    >(
-      `
-    SELECT
-      id,
-      booking_type,
-      max_participants
-    FROM services
-    WHERE business_id = ?
-      AND is_active = TRUE
-      AND id IN (${placeholders})
-  `,
-      [businessId, ...serviceIds],
-    );
-
-    if (serviceRows.length !== serviceIds.length) {
-      return NextResponse.json(
-        { message: "One or more services were not found" },
-        { status: 400 },
-      );
-    }
-
-    const hasNonIndividualService = serviceRows.some(
-      (service) => service.booking_type !== "INDIVIDUAL",
-    );
-
-    if (hasNonIndividualService && serviceRows.length !== 1) {
-      return NextResponse.json(
-        {
-          message:
-            "Group and couple appointments must contain exactly one service",
-        },
-        { status: 400 },
-      );
-    }
-
-    if (serviceRows.length === 1) {
-      const service = serviceRows[0];
-
-      if (service.booking_type === "INDIVIDUAL") {
-        if (requestedParticipantCount !== 1) {
-          return NextResponse.json(
-            {
-              message: "Individual services require exactly 1 participant",
-            },
-            { status: 400 },
-          );
-        }
-      }
-
-      if (service.booking_type === "GROUP") {
-        const maxParticipants = Number(service.max_participants);
-
-        if (!Number.isInteger(maxParticipants) || maxParticipants <= 0) {
-          return NextResponse.json(
-            {
-              message: "This group service has no valid participant limit",
-            },
-            { status: 400 },
-          );
-        }
-
-        if (requestedParticipantCount > maxParticipants) {
-          return NextResponse.json(
-            {
-              message: `Maximum ${maxParticipants} participants allowed`,
-            },
-            { status: 400 },
-          );
-        }
-      }
-
-      if (service.booking_type === "COUPLE") {
-        if (requestedParticipantCount !== 2) {
-          return NextResponse.json(
-            {
-              message: "Couple services require exactly 2 participants",
-            },
-            { status: 400 },
-          );
-        }
-      }
-    } else {
-      if (requestedParticipantCount !== 1) {
-        return NextResponse.json(
-          {
-            message:
-              "Multiple individual services require exactly 1 participant",
-          },
-          { status: 400 },
-        );
-      }
     }
 
     let targetStaffId: number;
