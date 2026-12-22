@@ -92,10 +92,12 @@ export async function createIndividualBooking(
   status,
   total_price,
   participant_count,
+  session_type,
+  max_participants,
   notes,
   created_by_user_id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
     [
       validated.businessId,
@@ -106,6 +108,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       "CONFIRMED",
       validated.totalPrice,
       input.participantCount ?? 1,
+      validated.sessionType,
+      validated.maxParticipants,
       input.notes,
       input.createdByUserId,
     ],
