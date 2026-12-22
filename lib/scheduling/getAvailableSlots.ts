@@ -4,6 +4,7 @@ import {
   loadScheduleContext,
   SLOT_INTERVAL_MINUTES,
   type SlotUnavailabilityReason,
+  type PublicSessionRequest,
 } from "@/lib/scheduling/schedule";
 
 export { SLOT_INTERVAL_MINUTES };
@@ -22,6 +23,7 @@ export type GetAvailableSlotsInput = {
   date: string;
   durationMinutes: number;
   excludeAppointmentId?: number | null;
+  publicSession?: PublicSessionRequest;
 };
 
 export type GetAvailableSlotsResult = {
@@ -43,6 +45,7 @@ export async function getAvailableSlots(
     staffId,
     date,
     excludeAppointmentId: input.excludeAppointmentId,
+    publicSession: input.publicSession,
   });
 
   if (context.reason) {
