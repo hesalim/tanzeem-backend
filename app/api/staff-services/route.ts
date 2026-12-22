@@ -85,6 +85,7 @@ export async function GET(request: Request) {
         s.duration_minutes,
         s.price,
         s.booking_type,
+        s.session_type,
         s.max_participants,
         s.description
 
