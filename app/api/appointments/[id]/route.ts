@@ -1,6 +1,6 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { NextResponse } from "next/server";
-import { lockAppointmentForUpdate } from "@/lib/booking/lockStaff";
+import { lockAppointmentForUpdate, lockStaffForUpdate } from "@/lib/booking/lockStaff";
 import { mapDomainError } from "@/lib/booking/http";
 import { updateIndividualBooking } from "@/lib/booking/updateIndividualBooking";
 import { getAuthUser, requireActiveUser } from "@/lib/auth";
@@ -97,107 +97,6 @@ export async function PUT(
       );
     }
 
-    const placeholders = serviceIds.map(() => "?").join(", ");
-
-    const [serviceRows] = await connection.query<
-      (RowDataPacket & {
-        id: number;
-        booking_type: "INDIVIDUAL" | "GROUP" | "COUPLE";
-        max_participants: number | null;
-      })[]
-    >(
-      `
-    SELECT
-      id,
-      booking_type,
-      max_participants
-    FROM services
-    WHERE business_id = ?
-      AND is_active = TRUE
-      AND id IN (${placeholders})
-  `,
-      [businessId, ...serviceIds],
-    );
-
-    if (serviceRows.length !== serviceIds.length) {
-      return NextResponse.json(
-        { message: "One or more services were not found" },
-        { status: 400 },
-      );
-    }
-
-    const hasNonIndividualService = serviceRows.some(
-      (service) => service.booking_type !== "INDIVIDUAL",
-    );
-
-    if (hasNonIndividualService && serviceRows.length !== 1) {
-      return NextResponse.json(
-        {
-          message:
-            "Group and couple appointments must contain exactly one service",
-        },
-        { status: 400 },
-      );
-    }
-
-    if (serviceRows.length === 1) {
-      const service = serviceRows[0];
-
-      if (service.booking_type === "INDIVIDUAL") {
-        if (requestedParticipantCount !== 1) {
-          return NextResponse.json(
-            {
-              message: "Individual services require exactly 1 participant",
-            },
-            { status: 400 },
-          );
-        }
-      }
-
-      if (service.booking_type === "GROUP") {
-        const maxParticipants = Number(service.max_participants);
-
-        if (!Number.isInteger(maxParticipants) || maxParticipants <= 0) {
-          return NextResponse.json(
-            {
-              message: "This group service has no valid participant limit",
-            },
-            { status: 400 },
-          );
-        }
-
-        if (requestedParticipantCount > maxParticipants) {
-          return NextResponse.json(
-            {
-              message: `Maximum ${maxParticipants} participants allowed`,
-            },
-            { status: 400 },
-          );
-        }
-      }
-
-      if (service.booking_type === "COUPLE") {
-        if (requestedParticipantCount !== 2) {
-          return NextResponse.json(
-            {
-              message: "Couple services require exactly 2 participants",
-            },
-            { status: 400 },
-          );
-        }
-      }
-    } else {
-      if (requestedParticipantCount !== 1) {
-        return NextResponse.json(
-          {
-            message:
-              "Multiple individual services require exactly 1 participant",
-          },
-          { status: 400 },
-        );
-      }
-    }
-
     await connection.beginTransaction();
 
     const existingAppointment = await lockAppointmentForUpdate(
@@ -270,6 +169,7 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const connection = await pool.getConnection();
   try {
     const auth = getAuthUser(request);
     await requireActiveUser(auth);
@@ -297,15 +197,17 @@ export async function PATCH(
       );
     }
 
-    const [appointmentRows] = await pool.query<RowDataPacket[]>(
+    await connection.beginTransaction();
+    const [appointmentRows] = await connection.query<RowDataPacket[]>(
       `
         SELECT
           id,
-          staff_id
+          staff_id, status,
+          (status = 'PENDING_DEPOSIT' AND reservation_expires_at IS NOT NULL AND reservation_expires_at <= NOW()) AS reservation_expired
         FROM appointments
         WHERE id = ?
           AND business_id = ?
-        LIMIT 1
+        LIMIT 1 FOR UPDATE
       `,
       [id, businessId],
     );
@@ -337,14 +239,20 @@ export async function PATCH(
       return NextResponse.json({ message: "Access denied" }, { status: 403 });
     }
 
-    const [result] = await pool.execute<ResultSetHeader>(
+    await lockStaffForUpdate(connection, businessId, Number(appointment.staff_id));
+    if (status !== 'CANCELLED' && (['CANCELLED', 'EXPIRED'].includes(appointment.status) || appointment.reservation_expired)) {
+      return NextResponse.json({ message: 'Cancelled or expired bookings cannot be reopened. Create a new booking instead.' }, { status: 409 });
+    }
+    const [result] = await connection.execute<ResultSetHeader>(
       `
         UPDATE appointments
         SET status = ?
         WHERE id = ?
           AND business_id = ?
+          AND (? = 'CANCELLED' OR status NOT IN ('CANCELLED', 'EXPIRED'))
+          AND (? = 'CANCELLED' OR status <> 'PENDING_DEPOSIT' OR reservation_expires_at IS NULL OR reservation_expires_at > NOW())
       `,
-      [status, id, businessId],
+      [status, id, businessId, status, status],
     );
 
     if (result.affectedRows === 0) {
@@ -355,7 +263,7 @@ export async function PATCH(
     }
 
     if (status === "CANCELLED") {
-      await pool.execute(
+      await connection.execute(
         `
           UPDATE appointment_reminders
           SET status = 'CANCELLED'
@@ -368,10 +276,13 @@ export async function PATCH(
       );
     }
 
+    await connection.commit();
     return NextResponse.json({
       message: "Appointment status updated successfully",
     });
   } catch (error: unknown) {
     return mapDomainError(error, "Failed to update appointment status");
+  } finally {
+    try { await connection.rollback(); } finally { connection.release(); }
   }
 }
