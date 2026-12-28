@@ -1,122 +1,161 @@
-import { NextResponse } from "next/server";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import type { RowDataPacket, ResultSetHeader } from "mysql2/promise";
 import pool from "@/lib/db";
+import {
+  internationalPhone,
+  sendReminder,
+  senderConfig,
+  type Result,
+} from "@/lib/whatsapp";
 
-export async function POST() {
-  const connection = await pool.getConnection();
+export const runtime = "nodejs";
 
+async function claim(id: string) {
+  const db = await pool.getConnection();
   try {
-    await connection.beginTransaction();
-
-    const [rows]: any = await connection.query(
+    await db.beginTransaction();
+    const [rows] = await db.query<RowDataPacket[]>(
       `
-      SELECT
-        ar.id AS reminder_id,
-        ar.appointment_id,
-        ar.business_id,
-        ar.scheduled_at,
-
-        a.start_at,
-
-        c.first_name AS customer_first_name,
-        c.last_name AS customer_last_name,
-        c.phone AS customer_phone,
-
-        b.name AS business_name
-
-      FROM appointment_reminders ar
-
-      INNER JOIN appointments a
-        ON a.id = ar.appointment_id
-
-      INNER JOIN customers c
-        ON c.id = a.customer_id
-
-      INNER JOIN businesses b
-        ON b.id = ar.business_id
-
-      WHERE ar.status = 'PENDING'
-        AND ar.scheduled_at <= NOW()
-        AND a.status <> 'CANCELLED'
-
-      ORDER BY ar.scheduled_at ASC
-
-      LIMIT 20
-      `,
+ SELECT r.attempt_count,r.business_id,a.customer_id,c.first_name,c.phone,b.name,
+ DATE_FORMAT(a.start_at,'%e %M %Y') AS day_label,DATE_FORMAT(a.start_at,'%l:%i %p') AS time_label,
+ (SELECT GROUP_CONCAT(DISTINCT s.name ORDER BY s.name SEPARATOR ', ')
+ FROM appointment_services p JOIN services s ON s.id=p.service_id AND s.business_id=r.business_id
+ WHERE p.appointment_id=a.id) AS services
+ FROM appointment_reminders r
+ JOIN appointments a ON a.id=r.appointment_id AND a.business_id=r.business_id
+ JOIN customers c ON c.id=a.customer_id AND c.business_id=r.business_id AND c.is_active=1
+ JOIN businesses b ON b.id=r.business_id AND b.is_active=1
+ WHERE r.id=? AND r.status='PENDING' AND r.channel='WHATSAPP' AND r.scheduled_at<=NOW()
+ AND a.status='CONFIRMED' AND a.start_at>NOW()
+ FOR UPDATE`,
+      [id],
     );
-
-    for (const reminder of rows) {
-      try {
-        await connection.execute(
+    const row = rows[0];
+    const phone = row && internationalPhone(row.phone ?? "");
+    const [consent] = phone
+      ? await db.query<RowDataPacket[]>(
           `
-          UPDATE appointment_reminders
-          SET
-            status = 'SENDING',
-            attempt_count = attempt_count + 1
-          WHERE id = ?
-            AND status = 'PENDING'
-          `,
-          [reminder.reminder_id],
-        );
-
-        // TEMPORARY FAKE WHATSAPP SENDER
-        console.log("==================================");
-        console.log("WHATSAPP REMINDER");
-        console.log("Reminder ID:", reminder.reminder_id);
-        console.log("Customer:", reminder.customer_first_name);
-        console.log("Phone:", reminder.customer_phone);
-        console.log("Business:", reminder.business_name);
-        console.log("Appointment:", reminder.start_at);
-        console.log("==================================");
-
-        await connection.execute(
-          `
-          UPDATE appointment_reminders
-          SET
-            status = 'SENT',
-            sent_at = NOW(),
-            last_error = NULL
-          WHERE id = ?
-          `,
-          [reminder.reminder_id],
-        );
-      } catch (error: any) {
-        console.error("REMINDER SEND ERROR:", reminder.reminder_id, error);
-
-        await connection.execute(
-          `
-          UPDATE appointment_reminders
-          SET
-            status = 'FAILED',
-            last_error = ?
-          WHERE id = ?
-          `,
-          [error.message ?? "Unknown reminder error", reminder.reminder_id],
-        );
-      }
+ SELECT 1 FROM whatsapp_reminder_consent WHERE business_id=? AND customer_id=? AND phone=?
+ AND granted_at<=NOW() AND revoked_at IS NULL AND TRIM(evidence)<>'' FOR UPDATE`,
+          [row.business_id, row.customer_id, phone],
+        )
+      : [[]];
+    const attempt = randomUUID();
+    const count = Number(row?.attempt_count ?? 0) + 1;
+    if (
+      !phone ||
+      !consent.length ||
+      count > 3 ||
+      !row.services ||
+      !row.first_name?.trim() ||
+      !row.name?.trim()
+    ) {
+      await db.execute(
+        `UPDATE appointment_reminders SET status='CANCELLED',last_error='Ineligible or missing consent'
+ WHERE id=? AND channel='WHATSAPP' AND status='PENDING' AND scheduled_at<=NOW()`,
+        [id],
+      );
+      await db.commit();
+      return null;
     }
-
-    await connection.commit();
-
-    return NextResponse.json({
-      message: "Reminder processing completed",
-      processed: rows.length,
-    });
-  } catch (error: any) {
-    try {
-      await connection.rollback();
-    } catch {}
-
-    console.error("PROCESS REMINDERS ERROR:", error);
-
-    return NextResponse.json(
-      {
-        message: "Failed to process reminders",
-      },
-      {
-        status: 500,
-      },
+    const [update] = await db.execute<ResultSetHeader>(
+      `UPDATE appointment_reminders SET status='SENDING',
+ attempt_count=?,wa_attempt=?,wa_claimed_at=NOW(),last_error=NULL
+ WHERE id=? AND channel='WHATSAPP' AND status='PENDING' AND scheduled_at<=NOW()`,
+      [count, attempt, id],
     );
+    await db.commit();
+    return update.affectedRows === 1 ? { attempt, count, phone, row } : null;
+  } catch (e) {
+    await db.rollback();
+    throw e;
   } finally {
-    connection.release();
+    db.release();
+  }
+}
+
+// A signed callback may already have reconciled this attempt before fetch returns.
+async function finish(attempt: string, count: number, result: Result) {
+  const where =
+    " WHERE wa_attempt=? AND status='SENDING' AND channel='WHATSAPP'";
+  if (result.kind === "accepted") {
+    await pool.execute(
+      "UPDATE appointment_reminders SET status='SENT',provider_message_id=?,sent_at=NOW()" +
+        where,
+      [result.id, attempt],
+    );
+  } else if (result.kind === "retry" && count < 3) {
+    await pool.execute(
+      "UPDATE appointment_reminders SET status='PENDING',scheduled_at=DATE_ADD(NOW(),INTERVAL ? MINUTE),last_error=?,wa_attempt=NULL" +
+        where,
+      [count === 1 ? 5 : 15, result.reason, attempt],
+    );
+  } else {
+    // Ambiguous failures stay quarantined until a callback or manual reconciliation.
+    await pool.execute(
+      "UPDATE appointment_reminders SET status=?,last_error=?" + where,
+      [
+        result.kind === "unknown" ? "SENDING" : "FAILED",
+        result.reason,
+        attempt,
+      ],
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  const expected = Buffer.from(process.env.REMINDER_CRON_SECRET ?? "");
+  const supplied = Buffer.from(request.headers.get("x-cron-secret") ?? "");
+  if (
+    expected.length < 32 ||
+    expected.length !== supplied.length ||
+    !timingSafeEqual(expected, supplied)
+  )
+    return new Response(null, { status: 401 });
+  const config = senderConfig();
+  if (!config)
+    return Response.json(
+      { message: "Sending disabled or configuration incomplete" },
+      { status: 503 },
+    );
+  try {
+    const [due] = await pool.query<
+      RowDataPacket[]
+    >(`SELECT CAST(id AS CHAR) AS reminder_id FROM appointment_reminders
+ WHERE channel='WHATSAPP' AND status='PENDING' AND scheduled_at<=NOW()
+ ORDER BY scheduled_at,id LIMIT 20`);
+    const totals = {
+      accepted: 0,
+      skipped: 0,
+      retrying: 0,
+      failed: 0,
+      unknown: 0,
+    };
+    for (const item of due) {
+      const job = await claim(item.reminder_id);
+      if (!job) {
+        totals.skipped++;
+        continue;
+      }
+      const { attempt, count, phone, row } = job;
+      const result = await sendReminder(config, phone, attempt, [
+        row.first_name,
+        row.name,
+        row.services,
+        row.day_label,
+        row.time_label,
+      ]);
+      await finish(attempt, count, result);
+      if (result.kind === "retry") {
+        if (count < 3) totals.retrying++;
+        else totals.failed++;
+      } else totals[result.kind]++;
+    }
+    return Response.json(totals);
+  } catch {
+    return Response.json(
+      { message: "Reminder processing failed" },
+      { status: 500 },
+    );
   }
 }
