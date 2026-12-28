@@ -4,7 +4,7 @@ This change targets the Next.js backend on main. The Flutter app already submits
 
 ## Database preflight
 
-Pause the old scheduler first. Back up and test on a disposable MySQL 8 clone. Flutter patch.sql omits appointment_reminders and predates the payment changes. Check SHOW CREATE TABLE for appointments, customers, businesses, services, appointment_services and appointment_reminders. The migration supplies a minimal reminder table only if missing. For an existing table compare all baseline columns, nullable timestamps, indexable provider ID, InnoDB and allowed states (PENDING, SENDING, SENT, FAILED, CANCELLED, DELIVERED). Reconcile duplicates manually before running DDL. Check for an existing equivalent unique index or other channels with multiple reminders per booking. Adapt the index in that case.
+Pause the old scheduler first. Back up and test on a disposable MySQL 8 clone. Flutter patch.sql omits appointment_reminders and predates the payment changes. Check SHOW CREATE TABLE for appointments, customers, businesses, services, appointment_services and appointment_reminders. The migration requires the existing reminder table and reuses idx_reminder_due. The MySQL test includes the baseline schema. For an existing table compare all baseline columns, nullable timestamps, indexable provider ID, InnoDB and allowed states (PENDING, SENDING, SENT, FAILED, CANCELLED, DELIVERED, READ). Reconcile duplicates manually before running DDL. Check for an existing equivalent unique index or other channels with multiple reminders per booking. Adapt the index in that case.
 
 ```sql
 SELECT appointment_id,channel,COUNT(*) FROM appointment_reminders
@@ -44,7 +44,7 @@ Register the public HTTPS backend path /api/webhooks/whatsapp with the verify to
 
 Schedule an HTTPS POST to /api/reminders every minute from a private job runner with x-cron-secret from its secret store. No request body. Allow for up to 20 sequential 10-second requests per run or reduce the batch for the hosting deadline. Monitor non-2xx responses and failed/unknown counts. To stop, disable the job and set WHATSAPP_SEND_ENABLED=false, redeploy and keep callbacks running.
 
-SENT means API acceptance. DELIVERED and read_at reflect signed callbacks. Times record local processing. Confirmed rate limits retry after 5 then 15 minutes, at most three attempts. Inspect SENDING rows older than 10 minutes by wa_claimed_at after crashes, timeouts or uncertain responses. Match wa_attempt with biz_opaque_callback_data or reconcile the provider ID. Never blindly replay. Only reset after proving no acceptance and rechecking booking and consent. Do not roll back to the previous sender with cron enabled.
+SENT means API acceptance. DELIVERED and READ reflect signed callbacks. Times record local processing. Confirmed rate limits retry after 5 then 15 minutes, at most three attempts. Inspect SENDING rows older than 10 minutes by wa_claimed_at after crashes, timeouts or uncertain responses. Match wa_attempt with biz_opaque_callback_data or reconcile the provider ID. Never blindly replay. Only reset after proving no acceptance and rechecking booking and consent. Do not roll back to the previous sender with cron enabled.
 
 ## Tests
 

@@ -130,11 +130,7 @@ export async function POST(request: Request) {
               : null;
           // Positive delivery evidence wins over failures and late 'sent' events.
           const delivered = state === "delivered" || state === "read";
-          const target = delivered
-            ? "DELIVERED"
-            : state === "failed"
-              ? "FAILED"
-              : "SENT";
+          const target = state.toUpperCase();
           await pool.execute(
             `UPDATE appointment_reminders SET
              provider_message_id=?,sent_at=COALESCE(sent_at,NOW()),
