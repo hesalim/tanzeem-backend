@@ -24,7 +24,7 @@ export async function updateIndividualBooking(
   connection: PoolConnection,
   input: UpdateIndividualBookingInput,
 ) {
-  await lockAppointmentForUpdate(
+  const previous = await lockAppointmentForUpdate(
     connection,
     input.businessId,
     input.appointmentId,
@@ -100,12 +100,18 @@ WHERE id = ?
     validated.services,
   );
 
-  await rescheduleWhatsAppReminder(connection, {
-    appointmentId: input.appointmentId,
-    date: validated.date,
-    startMinutes: validated.startMinutes,
-  });
-
+  if (
+    previous.status === "CONFIRMED" &&
+    (previous.start_at !== validated.startAt ||
+      Number(previous.customer_id) !== input.customerId)
+  ) {
+    await rescheduleWhatsAppReminder(connection, {
+      businessId: input.businessId,
+      appointmentId: input.appointmentId,
+      date: validated.date,
+      startMinutes: validated.startMinutes,
+    });
+  }
   return {
     staffId: validated.staffId,
   };

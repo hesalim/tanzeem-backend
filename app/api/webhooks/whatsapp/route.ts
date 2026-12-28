@@ -39,7 +39,11 @@ export async function POST(request: Request) {
   try {
     const appSecret = process.env.WHATSAPP_APP_SECRET;
 
-    if (!appSecret) {
+    if (
+      !appSecret ||
+      !process.env.WHATSAPP_PHONE_NUMBER_ID ||
+      !process.env.WHATSAPP_BUSINESS_ACCOUNT_ID
+    ) {
       console.error("WhatsApp App Secret is not configured");
 
       return NextResponse.json(
@@ -49,7 +53,7 @@ export async function POST(request: Request) {
     }
 
     // Read the original, unmodified request body.
-    const rawBody = await request.text();
+    const rawBody = Buffer.from(await request.arrayBuffer());
 
     const signature = request.headers.get("x-hub-signature-256");
 
@@ -85,91 +89,81 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = JSON.parse(rawBody);
-
-    if (body.object !== "whatsapp_business_account") {
-      return NextResponse.json(
-        { message: "Unsupported webhook object" },
-        { status: 404 },
-      );
-    }
-
-    const configuredPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-
-    for (const entry of body.entry ?? []) {
+    const body = JSON.parse(rawBody.toString("utf8"));
+    if (
+      body?.object !== "whatsapp_business_account" ||
+      !Array.isArray(body.entry)
+    )
+      return new Response(null, { status: 400 });
+    for (const entry of body.entry) {
+      if (entry.id !== process.env.WHATSAPP_BUSINESS_ACCOUNT_ID) continue;
       for (const change of entry.changes ?? []) {
-        if (change.field !== "messages") continue;
-
         const value = change.value;
-
-        // Only accept notifications for our configured sender.
         if (
-          String(value.metadata?.phone_number_id) !==
-          String(configuredPhoneNumberId)
-        ) {
+          change.field !== "messages" ||
+          value?.metadata?.phone_number_id !==
+            process.env.WHATSAPP_PHONE_NUMBER_ID
+        )
           continue;
+        for (const msg of value.messages ?? []) {
+          // A shared sender cannot infer which business an unqualified STOP targets.
+          if (
+            /^\d{8,15}$/.test(msg.from) &&
+            typeof msg.text?.body === "string" &&
+            /^(stop|unsubscribe)$/i.test(msg.text.body.trim())
+          ) {
+            await pool.execute(
+              "UPDATE whatsapp_reminder_consent SET revoked_at=NOW() WHERE phone=? AND revoked_at IS NULL",
+              [msg.from],
+            );
+          }
         }
-
-        for (const statusUpdate of value.statuses ?? []) {
-          const messageId = statusUpdate.id;
-          const status = statusUpdate.status;
-
-          if (!messageId) continue;
-
-          if (status === "delivered") {
-            await pool.execute(
-              `
-              UPDATE appointment_reminders
-              SET
-                status = 'DELIVERED',
-                delivered_at = COALESCE(delivered_at, NOW())
-              WHERE provider_message_id = ?
-                AND channel = 'WHATSAPP'
-                AND status IN ('SENT', 'DELIVERED')
-              `,
-              [messageId],
-            );
-
-            console.log("WhatsApp message delivered:", messageId);
-          }
-
-          if (status === "failed") {
-            const errorDetails = (statusUpdate.errors ?? [])
-              .map((error: any) =>
-                [error.code, error.title, error.message]
-                  .filter(Boolean)
-                  .join(": "),
-              )
-              .join("; ");
-
-            await pool.execute(
-              `
-              UPDATE appointment_reminders
-              SET
-                status = 'FAILED',
-                last_error = ?
-              WHERE provider_message_id = ?
-                AND channel = 'WHATSAPP'
-                AND status IN ('SENT', 'FAILED')
-              `,
-              [errorDetails || "WhatsApp delivery failed", messageId],
-            );
-
-            console.log("WhatsApp message failed:", messageId);
-          }
-
-          // READ events are intentionally ignored for now.
+        for (const update of value.statuses ?? []) {
+          const id = update.id;
+          if (typeof id !== "string" || !id) continue;
+          const state = update.status;
+          if (!["sent", "delivered", "read", "failed"].includes(state))
+            continue;
+          const attempt =
+            typeof update.biz_opaque_callback_data === "string"
+              ? update.biz_opaque_callback_data
+              : null;
+          // Positive delivery evidence wins over failures and late 'sent' events.
+          const delivered = state === "delivered" || state === "read";
+          const target = delivered
+            ? "DELIVERED"
+            : state === "failed"
+              ? "FAILED"
+              : "SENT";
+          await pool.execute(
+            `UPDATE appointment_reminders SET
+             provider_message_id=?,sent_at=COALESCE(sent_at,NOW()),
+             delivered_at=IF(?,COALESCE(delivered_at,NOW()),delivered_at),
+             read_at=IF(?,COALESCE(read_at,NOW()),read_at),
+             status=?,last_error=?
+             WHERE channel='WHATSAPP' AND (
+               (provider_message_id=? AND BINARY provider_message_id=BINARY ?)
+               OR (wa_attempt=? AND provider_message_id IS NULL AND status='SENDING')
+             ) AND (status IN ('SENDING','SENT') OR (? AND status IN ('FAILED','DELIVERED')))`,
+            [
+              id,
+              delivered,
+              state === "read",
+              target,
+              state === "failed" ? "Meta delivery failed" : null,
+              id,
+              id,
+              attempt,
+              delivered,
+            ],
+          );
         }
       }
     }
-
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("WHATSAPP WEBHOOK ERROR:", error);
-
-    return NextResponse.json(
-      { message: "Webhook processing failed" },
-      { status: 500 },
-    );
+    return new Response(null, {
+      status: error instanceof SyntaxError ? 400 : 500,
+    });
   }
 }
