@@ -1,77 +1,47 @@
-import type { PoolConnection } from "mysql2/promise";
-import { toLocalDate } from "@/lib/scheduling/time";
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
+import { formatMysqlDateTime } from "@/lib/scheduling/time";
 
+type Booking = {
+  appointmentId: number;
+  businessId: number;
+  date: string;
+  startMinutes: number;
+};
+
+// Appointments are local DATETIMEs. Use the same MySQL clock as the worker.
 export async function insertWhatsAppReminder(
-  connection: PoolConnection,
-  input: {
-    appointmentId: number;
-    businessId: number;
-    date: string;
-    startMinutes: number;
-  },
+  db: PoolConnection,
+  input: Booking,
 ) {
-  const startDate = toLocalDate(input.date, input.startMinutes);
-  const reminderScheduledAt = new Date(startDate.getTime() - 24 * 60 * 60 * 1000);
-
-  if (reminderScheduledAt <= new Date()) {
-    return;
-  }
-
-  await connection.execute(
-    `
-      INSERT INTO appointment_reminders (
-        appointment_id,
-        business_id,
-        channel,
-        scheduled_at,
-        status
-      )
-      VALUES (?, ?, 'WHATSAPP', ?, 'PENDING')
-    `,
-    [input.appointmentId, input.businessId, reminderScheduledAt],
+  const start = formatMysqlDateTime(input.date, input.startMinutes);
+  await db.execute(
+    `INSERT INTO appointment_reminders
+ (appointment_id,business_id,channel,scheduled_at,status,attempt_count)
+ SELECT ?,?,'WHATSAPP',DATE_SUB(CAST(? AS DATETIME),INTERVAL 1 DAY),'PENDING',0
+ WHERE DATE_SUB(CAST(? AS DATETIME),INTERVAL 1 DAY)>NOW()`,
+    [input.appointmentId, input.businessId, start, start],
   );
 }
 
 export async function rescheduleWhatsAppReminder(
-  connection: PoolConnection,
-  input: {
-    appointmentId: number;
-    date: string;
-    startMinutes: number;
-  },
+  db: PoolConnection,
+  input: Booking,
 ) {
-  const startDate = toLocalDate(input.date, input.startMinutes);
-  const reminderScheduledAt = new Date(startDate.getTime() - 24 * 60 * 60 * 1000);
-
-  if (reminderScheduledAt > new Date()) {
-    await connection.execute(
-      `
-        UPDATE appointment_reminders
-        SET
-          scheduled_at = ?,
-          status = 'PENDING',
-          attempt_count = 0,
-          provider_message_id = NULL,
-          last_error = NULL,
-          sent_at = NULL,
-          delivered_at = NULL,
-          read_at = NULL
-        WHERE appointment_id = ?
-          AND channel = 'WHATSAPP'
-      `,
-      [reminderScheduledAt, input.appointmentId],
-    );
-    return;
-  }
-
-  await connection.execute(
-    `
-      UPDATE appointment_reminders
-      SET status = 'CANCELLED'
-      WHERE appointment_id = ?
-        AND channel = 'WHATSAPP'
-        AND status IN ('PENDING', 'FAILED')
-    `,
-    [input.appointmentId],
+  const keys = [input.appointmentId, input.businessId];
+  // Caller locks the appointment. A changed booking invalidates the old attempt UUID.
+  const [rows] = await db.query<RowDataPacket[]>(
+    `SELECT id FROM appointment_reminders WHERE appointment_id=? AND business_id=? AND channel='WHATSAPP' FOR UPDATE`,
+    keys,
+  );
+  if (!rows.length) return insertWhatsAppReminder(db, input);
+  const start = formatMysqlDateTime(input.date, input.startMinutes);
+  await db.execute(
+    `UPDATE appointment_reminders SET
+ scheduled_at=DATE_SUB(CAST(? AS DATETIME),INTERVAL 1 DAY),
+ status=IF(scheduled_at>NOW(),'PENDING','CANCELLED'),
+ attempt_count=0,wa_attempt=NULL,wa_claimed_at=NULL,provider_message_id=NULL,
+ last_error=NULL,sent_at=NULL,delivered_at=NULL,read_at=NULL
+ WHERE appointment_id=? AND business_id=? AND channel='WHATSAPP'`,
+    [start, ...keys],
   );
 }
