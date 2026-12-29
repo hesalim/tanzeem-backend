@@ -1,4 +1,4 @@
-import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { BookingError } from "@/lib/booking/errors";
 
 type StaffRow = RowDataPacket & {
@@ -34,12 +34,20 @@ export async function lockAppointmentForUpdate(
   appointmentId: number,
 ) {
   const [rows] = await connection.query<
-    (RowDataPacket & { id: number; staff_id: number; status: string })[]
+    (RowDataPacket & {
+      id: number;
+      staff_id: number;
+      status: string;
+      start_at: string;
+      customer_id: number;
+    })[]
   >(
     `
       SELECT
         id,
         staff_id,
+        customer_id,
+        start_at,
         status
       FROM appointments
       WHERE id = ?
@@ -51,7 +59,11 @@ export async function lockAppointmentForUpdate(
   );
 
   if (rows.length === 0) {
-    throw new BookingError("APPOINTMENT_NOT_FOUND", "Appointment not found", 404);
+    throw new BookingError(
+      "APPOINTMENT_NOT_FOUND",
+      "Appointment not found",
+      404,
+    );
   }
 
   return rows[0];
