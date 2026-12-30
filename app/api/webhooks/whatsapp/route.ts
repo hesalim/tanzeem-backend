@@ -133,7 +133,7 @@ export async function POST(request: Request) {
           const target = state.toUpperCase();
           await pool.execute(
             `UPDATE appointment_reminders SET
-             provider_message_id=?,sent_at=COALESCE(sent_at,NOW()),
+            provider_message_id=?,sent_at=IF(?,COALESCE(sent_at,NOW()),sent_at),
              delivered_at=IF(?,COALESCE(delivered_at,NOW()),delivered_at),
              read_at=IF(?,COALESCE(read_at,NOW()),read_at),
              status=?,last_error=?
@@ -143,6 +143,7 @@ export async function POST(request: Request) {
              ) AND (status IN ('SENDING','SENT') OR (? AND status IN ('FAILED','DELIVERED')))`,
             [
               id,
+              state !== "failed",
               delivered,
               state === "read",
               target,

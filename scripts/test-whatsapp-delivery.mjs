@@ -188,8 +188,9 @@ test("challenge, signature, sender filter, opt-out and delivery transitions", as
   assert.equal((await receive(callback())).status, 200);
   assert.match(writes[0][0], /revoked_at=NOW/);
   assert.deepEqual(
-    writes.slice(1).map((w) => w[1][3]),
+    writes.slice(1).map((w) => w[1][4]),
     ["SENT", "DELIVERED", "READ", "FAILED"],
   );
-  assert.equal(writes[3][1][2], true);
+  assert.equal(writes[3][1][3], true);
+  assert.equal(writes[4][1][1], false);
 });

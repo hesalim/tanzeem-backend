@@ -97,7 +97,9 @@ test(
     for (const r of await Promise.all([run(), run()]))
       assert.equal(r.status, 200);
     assert.equal(sends, 1);
-    assert.equal((await get()).status, "SENT");
+    assert.equal((await get()).status, "SENDING");
+    assert.equal((await get()).sent_at, null);
+    assert.equal((await get()).provider_message_id, "wamid.test");
     for (const status of ["read", "failed", "sent", "delivered"]) {
       const body = JSON.stringify({
         object: "whatsapp_business_account",

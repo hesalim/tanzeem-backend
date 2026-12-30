@@ -80,8 +80,7 @@ async function finish(attempt: string, count: number, result: Result) {
     " WHERE wa_attempt=? AND status='SENDING' AND channel='WHATSAPP'";
   if (result.kind === "accepted") {
     await pool.execute(
-      "UPDATE appointment_reminders SET status='SENT',provider_message_id=?,sent_at=NOW()" +
-        where,
+      "UPDATE appointment_reminders SET provider_message_id=?" + where,
       [result.id, attempt],
     );
   } else if (result.kind === "retry" && count < 3) {
