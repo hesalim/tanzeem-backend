@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
 
 import pool from "@/lib/db";
+import { reconcileWhatsAppMessage } from "@/lib/whatsappQuota";
 
 export const runtime = "nodejs";
 
@@ -130,8 +131,11 @@ export async function POST(request: Request) {
               : null;
           // Positive delivery evidence wins over failures and late 'sent' events.
           const delivered = state === "delivered" || state === "read";
-          const target = state.toUpperCase();
-          await pool.execute(
+          const target = state.toUpperCase() as "SENT" | "DELIVERED" | "READ" | "FAILED";
+          const db = await pool.getConnection();
+          try {
+            await db.beginTransaction();
+            await db.execute(
             `UPDATE appointment_reminders SET
             provider_message_id=?,sent_at=IF(?,COALESCE(sent_at,NOW()),sent_at),
              delivered_at=IF(?,COALESCE(delivered_at,NOW()),delivered_at),
@@ -153,7 +157,15 @@ export async function POST(request: Request) {
               attempt,
               delivered,
             ],
-          );
+            );
+            await reconcileWhatsAppMessage(db, id, attempt, target);
+            await db.commit();
+          } catch (error) {
+            await db.rollback();
+            throw error;
+          } finally {
+            db.release();
+          }
         }
       }
     }
@@ -164,3 +176,4 @@ export async function POST(request: Request) {
     });
   }
 }
+
