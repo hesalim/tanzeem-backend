@@ -19,6 +19,8 @@ export function mapDomainError(error: unknown, fallbackMessage: string) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
 
+  if (message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
   if (message === "ACCOUNT_INACTIVE") {
     return NextResponse.json(
       { message: "This account is inactive" },
@@ -73,3 +75,4 @@ export function publicBookingErrorResponse(error: unknown) {
 
   return bookingErrorResponse(error, message);
 }
+

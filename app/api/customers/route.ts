@@ -143,6 +143,8 @@ export async function GET(request: Request) {
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("GET customers error:", error);
 
     return NextResponse.json(
@@ -247,6 +249,8 @@ export async function POST(request: Request) {
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("POST customer error:", error);
 
     return NextResponse.json(
@@ -259,3 +263,4 @@ export async function POST(request: Request) {
     );
   }
 }
+

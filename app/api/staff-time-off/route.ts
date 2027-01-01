@@ -1,3 +1,4 @@
+import { canScheduleTeam } from "@/lib/permissions";
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
       }
 
       staffId = auth.staffId;
-    } else if (auth.role === "OWNER") {
+    } else if (canScheduleTeam(auth.role)) {
       if (!staffId) {
         return NextResponse.json(
           {
@@ -114,6 +115,8 @@ export async function GET(request: Request) {
         { status: 403 },
       );
     }
+
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
 
     console.error("GET staff time off error:", error);
 
@@ -403,3 +406,4 @@ export async function DELETE(request: Request) {
     );
   }
 }
+

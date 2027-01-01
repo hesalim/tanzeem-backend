@@ -32,10 +32,10 @@ export async function PUT(
     const { first_name, last_name, phone, email, notes } = body;
 
     if (
-      !first_name ||
-      first_name.trim().isEmpty ||
-      !phone ||
-      phone.trim().isEmpty
+      typeof first_name !== "string" ||
+      !first_name.trim() ||
+      typeof phone !== "string" ||
+      !phone.trim()
     ) {
       return NextResponse.json(
         {
@@ -121,6 +121,8 @@ export async function PUT(
         },
       );
     }
+
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
 
     console.error("PUT customer error:", error);
 
@@ -220,6 +222,8 @@ export async function PATCH(
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("PATCH customer error:", error);
 
     return NextResponse.json(
@@ -232,3 +236,4 @@ export async function PATCH(
     );
   }
 }
+

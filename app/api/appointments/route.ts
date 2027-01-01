@@ -1,3 +1,4 @@
+import { canScheduleTeam } from "@/lib/permissions";
 import type { RowDataPacket } from "mysql2/promise";
 import { NextResponse } from "next/server";
 import { createIndividualBooking } from "@/lib/booking/createIndividualBooking";
@@ -207,7 +208,7 @@ export async function POST(request: Request) {
           { status: 403 },
         );
       }
-    } else if (auth.role === "OWNER") {
+    } else if (canScheduleTeam(auth.role)) {
       if (!requestedStaffId) {
         return NextResponse.json(
           { message: "Team member is required" },
@@ -256,3 +257,4 @@ export async function POST(request: Request) {
     connection.release();
   }
 }
+

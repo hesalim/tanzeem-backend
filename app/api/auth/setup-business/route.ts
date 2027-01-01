@@ -188,6 +188,7 @@ export async function POST(request: Request) {
         businessId,
         staffId,
         role: "OWNER",
+        tokenVersion: auth.tokenVersion ?? 0,
       },
       jwtSecret,
       {
@@ -284,3 +285,4 @@ export async function POST(request: Request) {
     connection.release();
   }
 }
+
