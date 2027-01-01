@@ -113,10 +113,19 @@ export async function POST(request: Request) {
             typeof msg.text?.body === "string" &&
             /^(stop|unsubscribe)$/i.test(msg.text.body.trim())
           ) {
-            await pool.execute(
-              "UPDATE whatsapp_reminder_consent SET revoked_at=NOW() WHERE phone=? AND revoked_at IS NULL",
-              [msg.from],
-            );
+            const db = await pool.getConnection();
+            try {
+              await db.beginTransaction();
+              for (const table of ["whatsapp_reminder_consent", "whatsapp_confirmation_consent"]) {
+                await db.execute(`UPDATE ${table} SET revoked_at=NOW() WHERE phone=? AND revoked_at IS NULL`, [msg.from]);
+              }
+              await db.commit();
+            } catch(error) {
+              await db.rollback();
+              throw error;
+            } finally {
+              db.release();
+            }
           }
         }
         for (const update of value.statuses ?? []) {

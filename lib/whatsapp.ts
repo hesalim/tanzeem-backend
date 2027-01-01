@@ -1,19 +1,25 @@
+import type { WhatsAppMessageType } from "./whatsappQuota";
+import { WHATSAPP_CONFIRMATION_TEMPLATE } from "./whatsappTemplates";
+
 export function internationalPhone(raw: string) {
   // Flutter sends phone.international. Never infer a country from a local number.
   const number = raw.replace(/[ ().-]/g, "");
   return /^\+[1-9]\d{7,14}$/.test(number) ? number.slice(1) : null;
 }
 
-export function senderConfig() {
+export function senderConfig(messageType: WhatsAppMessageType = "REMINDER") {
   const {
     WHATSAPP_PHONE_NUMBER_ID: sender,
     WHATSAPP_ACCESS_TOKEN: token,
     WHATSAPP_API_VERSION: version,
-    WHATSAPP_TEMPLATE_LANGUAGE: language,
   } = process.env;
+  const confirmation=messageType==="CONFIRMATION";
+  const language=confirmation?process.env.WHATSAPP_CONFIRMATION_TEMPLATE_LANGUAGE:process.env.WHATSAPP_TEMPLATE_LANGUAGE;
+  const approved=confirmation?process.env.WHATSAPP_CONFIRMATION_TEMPLATE_APPROVED:process.env.WHATSAPP_TEMPLATE_APPROVED;
+  const template=confirmation?WHATSAPP_CONFIRMATION_TEMPLATE:"appointment_reminder";
   if (
     process.env.WHATSAPP_SEND_ENABLED !== "true" ||
-    process.env.WHATSAPP_TEMPLATE_APPROVED !== "true" ||
+    approved !== "true" ||
     process.env.WHATSAPP_TEST_MODE === "true" ||
     !sender ||
     !/^\d+$/.test(sender) ||
@@ -26,12 +32,12 @@ export function senderConfig() {
     !process.env.WHATSAPP_BUSINESS_ACCOUNT_ID
   )
     return null;
-  return { sender, token, version, language };
+  return { sender, token, version, language, template };
 }
 export type Result =
   | { kind: "accepted"; id: string }
   | { kind: "unknown" | "retry" | "failed"; reason: string };
-export async function sendReminder(
+export async function sendWhatsAppMessage(
   config: NonNullable<ReturnType<typeof senderConfig>>,
   phone: string,
   attempt: string,
@@ -58,7 +64,7 @@ export async function sendReminder(
           type: "template",
           biz_opaque_callback_data: attempt,
           template: {
-            name: "appointment_reminder",
+            name: config.template,
             language: { code: config.language },
             components: [
               {
@@ -94,3 +100,4 @@ export async function sendReminder(
     return unknown;
   }
 }
+

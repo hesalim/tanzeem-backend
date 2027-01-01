@@ -3,16 +3,16 @@ import type { RowDataPacket, ResultSetHeader } from "mysql2/promise";
 import pool from "@/lib/db";
 import {
   internationalPhone,
-  sendReminder,
+  sendWhatsAppMessage,
   senderConfig,
   type Result,
 } from "@/lib/whatsapp";
 
-import { reserveWhatsAppMessage, finishWhatsAppMessage } from "@/lib/whatsappQuota";
+import { reserveWhatsAppMessage, finishWhatsAppMessage, type WhatsAppMessageType } from "@/lib/whatsappQuota";
 
 export const runtime = "nodejs";
 
-async function claim(id: string) {
+async function claim(id: string, messageType: WhatsAppMessageType) {
   const db = await pool.getConnection();
   try {
     await db.beginTransaction();
@@ -30,15 +30,23 @@ async function claim(id: string) {
  AND (b.subscription_expires_at IS NULL OR b.subscription_expires_at>NOW())
  WHERE r.id=? AND r.status='PENDING' AND r.channel='WHATSAPP' AND r.scheduled_at<=NOW()
  AND a.status='CONFIRMED' AND a.start_at>NOW()
+ AND r.message_type=?
+ AND (
+  (r.message_type='REMINDER' AND b.whatsapp_reminders_enabled=TRUE AND r.feature_version=b.whatsapp_reminders_version)
+  OR
+  (r.message_type='CONFIRMATION' AND b.whatsapp_confirmations_enabled=TRUE AND r.feature_version=b.whatsapp_confirmations_version
+    AND r.send_before IS NOT NULL AND r.send_before>NOW())
+ )
  FOR UPDATE`,
-      [id],
+      [id, messageType],
     );
     const row = rows[0];
     const phone = row && internationalPhone(row.phone ?? "");
+    const consentTable = messageType === "CONFIRMATION" ? "whatsapp_confirmation_consent" : "whatsapp_reminder_consent";
     const [consent] = phone
       ? await db.query<RowDataPacket[]>(
           `
- SELECT 1 FROM whatsapp_reminder_consent WHERE business_id=? AND customer_id=? AND phone=?
+ SELECT 1 FROM ${consentTable} WHERE business_id=? AND customer_id=? AND phone=?
  AND granted_at<=NOW() AND revoked_at IS NULL AND TRIM(evidence)<>'' FOR UPDATE`,
           [row.business_id, row.customer_id, phone],
         )
@@ -54,14 +62,14 @@ async function claim(id: string) {
       !row.name?.trim()
     ) {
       await db.execute(
-        `UPDATE appointment_reminders SET status='CANCELLED',last_error='Ineligible or missing consent'
+        `UPDATE appointment_reminders SET status='CANCELLED',last_error='Ineligible, disabled, expired or missing consent'
  WHERE id=? AND channel='WHATSAPP' AND status='PENDING' AND scheduled_at<=NOW()`,
         [id],
       );
       await db.commit();
       return null;
     }
-    if (!(await reserveWhatsAppMessage(db, Number(row.business_id), attempt, "REMINDER"))) {
+    if (!(await reserveWhatsAppMessage(db, Number(row.business_id), attempt, messageType))) {
       // Keep eligible work available after an administrator adds credits, without
       // spinning on exhausted businesses or consuming an API retry.
       await db.execute(
@@ -137,8 +145,9 @@ export async function POST(request: Request) {
     !timingSafeEqual(expected, supplied)
   )
     return new Response(null, { status: 401 });
-  const config = senderConfig();
-  if (!config)
+  const configs = { REMINDER: senderConfig("REMINDER"), CONFIRMATION: senderConfig("CONFIRMATION") };
+  const types = (Object.keys(configs) as WhatsAppMessageType[]).filter(type => configs[type] !== null);
+  if (!types.length)
     return Response.json(
       { message: "Sending disabled or configuration incomplete" },
       { status: 503 },
@@ -146,9 +155,10 @@ export async function POST(request: Request) {
   try {
     const [due] = await pool.query<
       RowDataPacket[]
-    >(`SELECT CAST(id AS CHAR) AS reminder_id FROM appointment_reminders
+    >(`SELECT CAST(id AS CHAR) AS reminder_id,message_type FROM appointment_reminders
  WHERE channel='WHATSAPP' AND status='PENDING' AND scheduled_at<=NOW()
- ORDER BY scheduled_at,id LIMIT 20`);
+ AND message_type IN (${types.map(() => '?').join(',')})
+ ORDER BY scheduled_at,id LIMIT 20`,types);
     const totals = {
       accepted: 0,
       skipped: 0,
@@ -158,7 +168,11 @@ export async function POST(request: Request) {
       unknown: 0,
     };
     for (const item of due) {
-      const job = await claim(item.reminder_id);
+      const messageType = item.message_type as WhatsAppMessageType;
+      if (!types.includes(messageType)) continue;
+      const config = configs[messageType];
+      if (!config) continue;
+      const job = await claim(item.reminder_id, messageType);
       if (job === "QUOTA_LIMITED") {
         totals.quotaLimited++;
         continue;
@@ -168,7 +182,7 @@ export async function POST(request: Request) {
         continue;
       }
       const { attempt, count, phone, row } = job;
-      const result = await sendReminder(config, phone, attempt, [
+      const result = await sendWhatsAppMessage(config, phone, attempt, [
         row.first_name,
         row.name,
         row.services,
@@ -184,7 +198,7 @@ export async function POST(request: Request) {
     return Response.json(totals);
   } catch {
     return Response.json(
-      { message: "Reminder processing failed" },
+      { message: "WhatsApp message processing failed" },
       { status: 500 },
     );
   }

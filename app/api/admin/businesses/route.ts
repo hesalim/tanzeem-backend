@@ -25,6 +25,8 @@ export async function GET(request: Request) {
           b.max_receptionists,
           (SELECT COUNT(*) FROM users r WHERE r.business_id=b.id AND r.role='RECEPTIONIST' AND r.is_active=TRUE) AS receptionist_count,
           b.whatsapp_monthly_limit,
+          b.whatsapp_reminders_enabled,
+          b.whatsapp_confirmations_enabled,
           b.booking_questions_enabled,
           DATE_FORMAT(UTC_DATE(),'%Y-%m-01') AS whatsapp_month_start,
           COALESCE(q.topup_messages,0) AS whatsapp_topup_messages,
@@ -35,6 +37,8 @@ export async function GET(request: Request) {
           COALESCE(m.failed_count,0) AS whatsapp_failed_messages,
           COALESCE(m.reminder_count,0) AS whatsapp_reminder_messages,
           COALESCE(m.confirmation_count,0) AS whatsapp_confirmation_messages,
+          COALESCE(m.reminder_sent,0) AS whatsapp_reminder_sent_messages,
+          COALESCE(m.confirmation_sent,0) AS whatsapp_confirmation_sent_messages,
           b.subscription_expires_at,
           b.is_active,
           b.created_at,
@@ -53,7 +57,9 @@ export async function GET(request: Request) {
             SUM(status IN ('RESERVED','ACCEPTED','UNKNOWN')) AS pending_count,
             SUM(status='FAILED') AS failed_count,
             SUM(message_type='REMINDER' AND quota_held=1) AS reminder_count,
-            SUM(message_type='CONFIRMATION' AND quota_held=1) AS confirmation_count
+            SUM(message_type='CONFIRMATION' AND quota_held=1) AS confirmation_count,
+            SUM(message_type='REMINDER' AND status IN ('SENT','DELIVERED','READ')) AS reminder_sent,
+            SUM(message_type='CONFIRMATION' AND status IN ('SENT','DELIVERED','READ')) AS confirmation_sent
           FROM whatsapp_message_attempts
           WHERE month_start=DATE_FORMAT(UTC_DATE(),'%Y-%m-01') GROUP BY business_id
         ) m ON m.business_id=b.id
@@ -88,6 +94,11 @@ export async function POST(request: Request) {
     const maxReceptionists = parseReceptionistLimit(body.maxReceptionists ?? 0);
     if (maxReceptionists === null) return Response.json({message:"Receptionist allowance must be 0–100"},{status:400});
     const whatsappMonthlyLimit = parseWhatsAppAllowance(body.whatsappMonthlyLimit ?? 0);
+    for (const key of ["whatsappRemindersEnabled","whatsappConfirmationsEnabled"] as const) {
+      if (key in body && typeof body[key] !== "boolean") return Response.json({message:"WhatsApp feature settings must be true or false"},{status:400});
+    }
+    const whatsappRemindersEnabled = body.whatsappRemindersEnabled === true;
+    const whatsappConfirmationsEnabled = body.whatsappConfirmationsEnabled === true;
     const bookingQuestionsEnabled = body.bookingQuestionsEnabled === true || body.bookingQuestionsEnabled === "true";
     const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt.trim() : "";
 
@@ -116,9 +127,9 @@ export async function POST(request: Request) {
       `
         INSERT INTO businesses (
           name, phone, email, address, description,
-          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, booking_questions_enabled, max_receptionists, is_active
+          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, booking_questions_enabled, max_receptionists, whatsapp_reminders_enabled, whatsapp_confirmations_enabled, is_active
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
       `,
       [
         name,
@@ -133,6 +144,8 @@ export async function POST(request: Request) {
         whatsappMonthlyLimit,
         bookingQuestionsEnabled,
         maxReceptionists,
+        whatsappRemindersEnabled,
+        whatsappConfirmationsEnabled,
       ],
     );
 

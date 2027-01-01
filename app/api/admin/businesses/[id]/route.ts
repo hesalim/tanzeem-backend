@@ -85,6 +85,18 @@ export async function PATCH(
       values.push(body.bookingQuestionsEnabled);
     }
 
+    // Invalidate queued work whenever one feature changes. This deliberately
+    // avoids locking or rewriting every queued appointment during an admin edit.
+    for (const [key,column,version] of [
+      ["whatsappRemindersEnabled","whatsapp_reminders_enabled","whatsapp_reminders_version"],
+      ["whatsappConfirmationsEnabled","whatsapp_confirmations_enabled","whatsapp_confirmations_version"],
+    ] as const) {
+      if (!(key in body)) continue;
+      if (typeof body[key] !== "boolean") return Response.json({message:"WhatsApp feature settings must be true or false"},{status:400});
+      fields.push(`${version} = ${version} + IF(${column} <> ?, 1, 0)`,`${column} = ?`);
+      values.push(body[key],body[key]);
+    }
+
     if (typeof body.isActive === "boolean") {
       fields.push("is_active = ?");
       values.push(body.isActive);

@@ -164,14 +164,18 @@ function bookingFixture({failSnapshot=false,activeForm=form}={}) {
   }));
   return {writes,commits:()=>commit,rollbacks:()=>rollback};
 }
-test("public booking with required answers writes snapshot, appointment and reminder before one commit",async()=>{
+test("public booking writes snapshot, appointment, reminder and confirmation before one commit",async()=>{
   const f=bookingFixture();
   const r=await book(bookingRequest(),bookingParams);
   assert.equal(r.status,201,await r.clone().text());
   assert.equal(f.commits(),1);
   assert.equal(f.rollbacks(),0);
   assert.ok(f.writes.some(([sql])=>sql.includes("INSERT INTO appointments")));
-  assert.ok(f.writes.some(([sql])=>sql.includes("INSERT INTO appointment_reminders")));
+  const jobs=f.writes.filter(([sql])=>sql.includes("INSERT INTO appointment_reminders"));
+  assert.equal(jobs.length,2);
+  assert.match(jobs[0][0],/'REMINDER'/);
+  assert.match(jobs[1][0],/'CONFIRMATION'/);
+  assert.deepEqual(jobs[1][1],[12,2]);
   const snapshot=f.writes.find(([sql])=>sql.includes("SET booking_answers"))[1];
   assert.deepEqual(JSON.parse(snapshot[0]),validateBookingAnswers(form,7,3,allAnswers));
   assert.deepEqual(snapshot.slice(1),[12,2]);
