@@ -97,7 +97,7 @@ Use Meta WhatsApp Manager → Message templates, or the optional read-only check
 Name: `appointment_confirmation`
 Category: Utility
 Language: English (use the exact selected locale, e.g. `en`)
-Body only, numbered positional variables:
+Body with numbered positional variables (optional static footer: `Powered by Tanzeem`):
 
 ```text
 Hello {{1}},
@@ -111,7 +111,7 @@ Time: {{5}}
 To change or cancel your appointment, please contact the business.
 ```
 
-Example values in order: Sam, Studio Belle, Haircut, 15 January 2027, 3:00 PM. Do not use real customer data in the sample. No buttons or dynamic header.
+Example values in order: Sam, Studio Belle, Haircut, 15 January 2027, 3:00 PM. Do not use real customer data in the sample. No buttons or dynamic header. The checker accepts the exact static `Powered by Tanzeem` footer or no footer; the automated submission command continues to create a body-only template.
 
 ```powershell
 npx tsx --env-file=.env.local scripts/prepare-whatsapp-confirmation-template.mjs

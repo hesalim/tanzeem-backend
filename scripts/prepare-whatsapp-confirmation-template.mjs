@@ -33,9 +33,13 @@ export async function prepareConfirmationTemplate({ args = [], env = process.env
   if(existing.length>1) throw Error("Multiple templates match; inspect the Meta dashboard before proceeding.");
   if(existing.length===1) {
     const current=existing[0];
-    // Never edit or replace a differently formatted template.
-    if(current.category!=="UTILITY"||current.components?.length!==1||
-       current.components[0].type!=="BODY"||current.components[0].text!==body) {
+    // The optional static Tanzeem footer needs no send-time parameters.
+    // Never accept additional dynamic components or change an existing template.
+    const components=current.components;
+    const matchingBody=Array.isArray(components)&&components[0]?.type==="BODY"&&components[0].text===body;
+    const matchingFooter=Array.isArray(components)&&(components.length===1||
+      (components.length===2&&components[1]?.type==="FOOTER"&&components[1].text==="Powered by Tanzeem"));
+    if(current.category!=="UTILITY"||!matchingBody||!matchingFooter) {
       throw Error("A different template already exists with this name/language. Review it manually; no changes made.");
     }
     log(JSON.stringify({name,language,category:current.category,status:current.status},null,2));

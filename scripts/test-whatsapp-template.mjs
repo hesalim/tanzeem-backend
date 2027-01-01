@@ -43,3 +43,27 @@ test("invalid settings or flags stop before making a request",async()=>{
   await assert.rejects(prepareConfirmationTemplate({args:["--send"],env,request}),/Usage/);
   await assert.rejects(prepareConfirmationTemplate({env:{...env,WHATSAPP_BUSINESS_ACCOUNT_ID:"not-id"},request}),/Check WABA/);
 });
+
+
+test("matching confirmation with optional static Tanzeem footer is accepted while pending or approved",async()=>{
+  for(const status of ["PENDING","APPROVED"]){
+    const requests=[];
+    const logs=[];
+    const current={...exact,status,components:[...exact.components,{type:"FOOTER",text:"Powered by Tanzeem"}]};
+    const request=async(_url,opts)=>{requests.push(opts.method??"GET");return Response.json({data:[current]});};
+    await prepareConfirmationTemplate({args:["--submit"],env,request,log:value=>logs.push(value)});
+    assert.deepEqual(requests,["GET"]);
+    assert.equal(JSON.parse(logs[0]).status,status);
+  }
+});
+test("unexpected footer, additional components and changed category still block template verification",async()=>{
+  for(const current of [
+    {...exact,components:[...exact.components,{type:"FOOTER",text:"Changed footer"}]},
+    {...exact,components:[...exact.components,{type:"BUTTONS",buttons:[{type:"URL",url:"https://example.invalid"}]}]},
+    {...exact,components:[...exact.components,{type:"FOOTER",text:"Powered by Tanzeem"},{type:"HEADER",text:"Unexpected"}]},
+    {...exact,category:"MARKETING"},
+  ]){
+    const request=async(_url,opts)=>{assert.notEqual(opts.method,"POST");return Response.json({data:[current]});};
+    await assert.rejects(prepareConfirmationTemplate({args:["--submit"],env,request,log:()=>{}}),/different template/);
+  }
+});
