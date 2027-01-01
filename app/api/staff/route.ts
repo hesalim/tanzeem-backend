@@ -7,16 +7,18 @@ export async function GET(request: Request) {
   try {
     const auth = getAuthUser(request);
     await requireActiveUser(auth);
-    requireOwner(auth);
+    if (!["OWNER","RECEPTIONIST"].includes(auth.role)) throw new Error("FORBIDDEN");
 
     if (auth.businessId == null) {
       return NextResponse.json({ message: "Business setup is required" }, { status: 403 });
     }
 
+    const columns = auth.role === "RECEPTIONIST"
+      ? "id, business_id, first_name, last_name, is_owner, is_active"
+      : "id, business_id, user_id, first_name, last_name, phone, email, is_owner, is_active, created_at, updated_at";
     const [rows] = await pool.query(
       `
-        SELECT id, business_id, user_id, first_name, last_name, phone, email,
-               is_owner, is_active, created_at, updated_at
+        SELECT ${columns}
         FROM staff
         WHERE business_id = ? AND is_active = TRUE
         ORDER BY is_owner DESC, first_name
@@ -106,3 +108,4 @@ export async function POST(request: Request) {
     connection.release();
   }
 }
+

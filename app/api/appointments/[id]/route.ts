@@ -1,3 +1,4 @@
+import { canScheduleTeam } from "@/lib/permissions";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { NextResponse } from "next/server";
 import { lockAppointmentForUpdate, lockStaffForUpdate } from "@/lib/booking/lockStaff";
@@ -127,7 +128,7 @@ export async function PUT(
       }
 
       targetStaffId = auth.staffId;
-    } else if (auth.role === "OWNER") {
+    } else if (canScheduleTeam(auth.role)) {
       targetStaffId = requestedStaffId
         ? Number(requestedStaffId)
         : Number(existingAppointment.staff_id);
@@ -235,7 +236,7 @@ export async function PATCH(
           { status: 403 },
         );
       }
-    } else if (auth.role !== "OWNER") {
+    } else if (!canScheduleTeam(auth.role)) {
       return NextResponse.json({ message: "Access denied" }, { status: 403 });
     }
 
@@ -286,3 +287,4 @@ export async function PATCH(
     try { await connection.rollback(); } finally { connection.release(); }
   }
 }
+

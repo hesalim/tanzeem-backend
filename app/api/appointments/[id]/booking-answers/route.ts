@@ -8,7 +8,7 @@ export async function GET(request: Request,{params}:{params:Promise<{id:string}>
   try {
     const auth = getAuthUser(request);
     await requireActiveUser(auth);
-    if (!auth.businessId || !["OWNER","STAFF"].includes(auth.role) || (auth.role==="STAFF" && !auth.staffId)) {
+    if (!auth.businessId || !["OWNER","STAFF","RECEPTIONIST"].includes(auth.role) || (auth.role==="STAFF" && !auth.staffId)) {
       return Response.json({message:"Access denied"},{status:403});
     }
     const {id} = await params;

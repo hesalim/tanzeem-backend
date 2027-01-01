@@ -10,7 +10,7 @@ export async function POST(request: Request) {
 
     const { email, password } = body;
 
-    if (!email || !password) {
+    if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
       return NextResponse.json(
         {
           message: "Email and password are required",
@@ -90,7 +90,12 @@ export async function POST(request: Request) {
 
     let staffId = null;
 
-    if (user.business_id != null) {
+    if (user.role === "RECEPTIONIST" && user.business_id == null) {
+      return NextResponse.json({message:"Account is not linked to a business"},{status:403});
+    }
+    if (!["OWNER","STAFF","RECEPTIONIST"].includes(user.role)) return NextResponse.json({message:"Use the platform administrator login"},{status:403});
+
+    if (user.business_id != null && user.role !== "RECEPTIONIST") {
       const [staffRows]: any = await pool.query(
         `
         SELECT id
@@ -116,10 +121,11 @@ export async function POST(request: Request) {
 
     const token = jwt.sign(
       {
-        userId: user.id,
-        businessId: user.business_id,
-        staffId,
+        userId: Number(user.id),
+        businessId: user.business_id == null ? null : Number(user.business_id),
+        staffId: staffId == null ? null : Number(staffId),
         role: user.role,
+        tokenVersion: Number(user.token_version ?? 0),
       },
       jwtSecret,
       {
@@ -159,3 +165,4 @@ export async function POST(request: Request) {
     );
   }
 }
+

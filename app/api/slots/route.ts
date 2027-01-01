@@ -1,3 +1,4 @@
+import { canScheduleTeam } from "@/lib/permissions";
 import type { RowDataPacket } from "mysql2";
 import { NextResponse } from "next/server";
 import { getAuthUser, requireActiveUser } from "@/lib/auth";
@@ -102,7 +103,7 @@ export async function GET(request: Request) {
       }
 
       staffId = auth.staffId;
-    } else if (auth.role !== "OWNER") {
+    } else if (!canScheduleTeam(auth.role)) {
       return NextResponse.json({ message: "Access denied" }, { status: 403 });
     }
 
@@ -241,6 +242,8 @@ export async function GET(request: Request) {
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("GET slots error:", error);
 
     return NextResponse.json(
@@ -249,3 +252,4 @@ export async function GET(request: Request) {
     );
   }
 }
+

@@ -55,6 +55,8 @@ export async function GET(request: Request) {
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("GET PROFILE ERROR:", error);
 
     return NextResponse.json(
@@ -178,6 +180,8 @@ export async function PUT(request: Request) {
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("UPDATE PROFILE ERROR:", error);
 
     return NextResponse.json(
@@ -226,13 +230,14 @@ export async function PATCH(request: Request) {
       FROM users
       WHERE id = ?
         AND is_active = 1
+        AND token_version = ?
       LIMIT 1
       `,
-      [auth.userId],
+      [auth.userId, auth.tokenVersion ?? 0],
     );
 
     if (rows.length === 0) {
-      return NextResponse.json({ message: "User not found" }, { status: 404 });
+      return NextResponse.json({ message: "Session expired" }, { status: 401 });
     }
 
     const passwordMatches = await bcrypt.compare(
@@ -251,7 +256,7 @@ export async function PATCH(request: Request) {
 
     const newPasswordHash = await bcrypt.hash(newPassword, 10);
 
-    await pool.query(
+    const [updated]: any = await pool.execute(
       `
       UPDATE users
       SET
@@ -259,9 +264,11 @@ export async function PATCH(request: Request) {
         updated_at = NOW()
       WHERE id = ?
         AND is_active = 1
+        AND token_version = ?
       `,
-      [newPasswordHash, auth.userId],
+      [newPasswordHash, auth.userId, auth.tokenVersion ?? 0],
     );
+    if (updated.affectedRows === 0) return NextResponse.json({ message: "Session expired" }, { status: 401 });
 
     return NextResponse.json({
       message: "Password changed successfully",
@@ -278,6 +285,8 @@ export async function PATCH(request: Request) {
       );
     }
 
+    if (error instanceof Error && error.message === "FORBIDDEN") return Response.json({message:"Access denied"},{status:403});
+
     console.error("CHANGE PASSWORD ERROR:", error);
 
     return NextResponse.json(
@@ -288,3 +297,4 @@ export async function PATCH(request: Request) {
     );
   }
 }
+

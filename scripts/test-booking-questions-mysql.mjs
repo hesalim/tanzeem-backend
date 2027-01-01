@@ -15,7 +15,7 @@ test("MySQL 8 booking questions migration and transactional booking", {skip:proc
   assert.equal((await pool.query("SHOW TABLES"))[0].length,0);
   const ddl=[
     "CREATE TABLE businesses (id BIGINT PRIMARY KEY, is_active BOOLEAN NOT NULL DEFAULT TRUE, subscription_expires_at DATETIME NULL)",
-    "CREATE TABLE users (id BIGINT PRIMARY KEY,is_active BOOLEAN NOT NULL DEFAULT TRUE,token_version INT NOT NULL DEFAULT 0)",
+    "CREATE TABLE users (id BIGINT PRIMARY KEY,is_active BOOLEAN NOT NULL DEFAULT TRUE,token_version INT NOT NULL DEFAULT 0,role VARCHAR(20),business_id BIGINT)",
     "CREATE TABLE business_sites (slug VARCHAR(100) PRIMARY KEY,business_id BIGINT,is_published BOOLEAN NOT NULL DEFAULT TRUE)",
     "CREATE TABLE services (id BIGINT PRIMARY KEY,business_id BIGINT,name VARCHAR(100),price DECIMAL(10,2),duration_minutes INT,booking_type VARCHAR(20),session_type VARCHAR(20),max_participants INT,is_active BOOLEAN DEFAULT TRUE)",
     "CREATE TABLE staff (id BIGINT PRIMARY KEY,user_id BIGINT,business_id BIGINT,is_active BOOLEAN DEFAULT TRUE)",
@@ -32,7 +32,7 @@ test("MySQL 8 booking questions migration and transactional booking", {skip:proc
   const migration=await readFile(new URL("../database/migrations/20270101_booking_questions.sql",import.meta.url),"utf8");
   for(const statement of migration.split(";").filter(s=>s.trim())) await pool.query(statement);
   await pool.query("INSERT INTO businesses(id) VALUES(2),(9)");
-  await pool.query("INSERT INTO users(id) VALUES(1),(8),(9)");
+  await pool.query("INSERT INTO users(id,role,business_id) VALUES(1,'OWNER',2),(8,'STAFF',2),(9,'OWNER',9)");
   await pool.query("INSERT INTO business_sites VALUES('synthetic',2,TRUE)");
   await pool.query("INSERT INTO services VALUES(7,2,'Workshop',20,60,'INDIVIDUAL','PRIVATE',NULL,TRUE),(99,9,'Foreign',30,60,'INDIVIDUAL','PRIVATE',NULL,TRUE)");
   await pool.query("INSERT INTO staff VALUES(6,8,2,TRUE)");

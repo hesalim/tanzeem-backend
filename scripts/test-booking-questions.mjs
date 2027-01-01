@@ -68,12 +68,14 @@ test("disabled and empty forms accept legacy booking, never accept stale answers
 
 const secret="synthetic-booking-questions-test-secret";
 process.env.JWT_SECRET=secret;
-const bearer=(role="OWNER",businessId=2,staffId=null)=> "Bearer "+jwt.sign({userId:1,businessId,staffId,role},secret);
+const identities=new Map();
+let nextUser=1;
+const bearer=(role="OWNER",businessId=2,staffId=null)=> {const userId=nextUser++;identities.set(userId,{id:userId,token_version:0,role,business_id:businessId});return "Bearer "+jwt.sign({userId,businessId,staffId,role},secret);};
 const apiRequest=(method,body,authorization=bearer())=> new Request("https://example.invalid",{method,headers:{authorization,"content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
 const params={params:Promise.resolve({id:"12"})};
 function authFixture(extraQuery) {
   mock.method(pool,"query",async(sql,p)=>{
-    if (sql.includes("FROM users")) return [[{id:1,token_version:0}]];
+    if (sql.includes("FROM users")) return [[identities.get(p[0])]];
     if (sql.includes("SELECT id")&&sql.includes("FROM businesses")) return [[{id:p[0]}]];
     if (sql.includes("FROM staff")) return [[{id:p[0]}]];
     return extraQuery(sql,p);
@@ -124,7 +126,7 @@ test("appointment responses never cross business or staff scope",async()=>{
   });
   assert.equal((await getAnswers(apiRequest("GET",undefined,bearer("OWNER",9)),params)).status,404);
   assert.equal((await getAnswers(apiRequest("GET",undefined,bearer("STAFF",2,9)),params)).status,404);
-  assert.equal((await getAnswers(apiRequest("GET",undefined,bearer("CUSTOMER",2)),params)).status,403);
+  assert.equal((await getAnswers(apiRequest("GET",undefined,bearer("CUSTOMER",2)),params)).status,401);
   const r=await getAnswers(apiRequest("GET",undefined,bearer("STAFF",2,8)),params);
   assert.equal(r.status,200);
   assert.deepEqual((await r.json()).answers,snapshot);

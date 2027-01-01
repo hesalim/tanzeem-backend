@@ -33,6 +33,7 @@ function fixture() {
       if (sql.includes("whatsapp_monthly_limit FROM businesses")) return [[{id:5,whatsapp_monthly_limit:limit}]];
       if (sql.includes("topup_request_id=?")) return [changes.filter(c => c[5] === params[0]).map(c => ({business_id:c[0],amount:c[4]}))];
       if (sql.includes("DATE_FORMAT(UTC_DATE()")) return [[{month_start:"2027-01-01"}]];
+      if (sql.includes("AS active_receptionists")) return [[{active_receptionists:2}]];
       if (sql.includes("SELECT topup_messages")) return [[{topup_messages:topup,consumed_messages:0}]];
       throw Error("Unexpected query: "+sql);
     },
@@ -94,4 +95,19 @@ test("platform admin can set booking questions access when creating or editing a
   assert.deepEqual(enable[1],[true,true,5]);
   assert.equal((await patch({bookingQuestionsEnabled:false})).status,200);
   assert.deepEqual(f.writes.at(-1)[1],[false,false,5]);
+});
+
+test("platform sets receptionist allowance and cannot reduce below active account count", async () => {
+  const f=fixture();
+  assert.equal((await create({maxReceptionists:-1})).status,400);
+  assert.equal((await create({maxReceptionists:101})).status,400);
+  assert.equal((await create({maxReceptionists:"3"})).status,201);
+  assert.equal(f.writes.find(([sql])=>sql.includes("INSERT INTO businesses"))[1][11],3);
+  const count=f.writes.length;
+  assert.equal((await patch({maxReceptionists:1})).status,409);
+  assert.equal((await patch({maxReceptionists:3},false)).status,401);
+  assert.equal(f.writes.length,count);
+  assert.equal((await patch({maxReceptionists:4})).status,200);
+  assert.match(f.writes.at(-1)[0],/max_receptionists = \?/);
+  assert.deepEqual(f.writes.at(-1)[1],[4,5]);
 });

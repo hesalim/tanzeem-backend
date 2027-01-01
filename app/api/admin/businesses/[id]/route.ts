@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { ResultSetHeader } from "mysql2/promise";
 import pool from "@/lib/db";
+import { countActiveReceptionists, parseReceptionistLimit } from "@/lib/receptionists";
 import { adminErrorResponse, requireAdmin } from "@/lib/adminAuth";
 import { MAX_WHATSAPP_ALLOWANCE, lockWhatsAppUsageMonth, parseWhatsAppAllowance, recordWhatsAppQuotaAdjustment } from "@/lib/whatsappQuota";
 
@@ -49,6 +50,8 @@ export async function PATCH(
         return NextResponse.json({ message: "Staff allowance must be a whole number between 0 and 500" }, { status: 400 });
       }
     }
+    const maxReceptionists = "maxReceptionists" in body ? parseReceptionistLimit(body.maxReceptionists) : undefined;
+    if (maxReceptionists === null) return Response.json({message:"Receptionist allowance must be 0–100"},{status:400});
     const monthlyLimit = Object.prototype.hasOwnProperty.call(body, "whatsappMonthlyLimit")
       ? parseWhatsAppAllowance(body.whatsappMonthlyLimit) : undefined;
     const topup = Object.prototype.hasOwnProperty.call(body, "whatsappTopup")
@@ -87,7 +90,7 @@ export async function PATCH(
       values.push(body.isActive);
     }
 
-    if (!fields.length && maxStaff === undefined && monthlyLimit === undefined && topup === 0) {
+    if (!fields.length && maxStaff === undefined && maxReceptionists === undefined && monthlyLimit === undefined && topup === 0) {
       return NextResponse.json({ message: "No changes supplied" }, { status: 400 });
     }
 
@@ -125,6 +128,15 @@ export async function PATCH(
       }
       fields.push("max_staff = ?");
       values.push(maxStaff);
+    }
+    if (maxReceptionists !== undefined) {
+      const active=await countActiveReceptionists(connection,businessId);
+      if(maxReceptionists<active) {
+        await connection.rollback();
+        return Response.json({message:`Deactivate receptionists first. This business already has ${active} active receptionist accounts.`},{status:409});
+      }
+      fields.push("max_receptionists = ?");
+      values.push(maxReceptionists);
     }
     if (monthlyLimit !== undefined || topup > 0) {
       const previous = Number(businessRows[0].whatsapp_monthly_limit);

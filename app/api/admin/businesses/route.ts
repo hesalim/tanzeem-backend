@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import bcrypt from "bcryptjs";
+import { parseReceptionistLimit } from "@/lib/receptionists";
 import pool from "@/lib/db";
 import { adminErrorResponse, requireAdmin } from "@/lib/adminAuth";
 import { lockWhatsAppUsageMonth, parseWhatsAppAllowance, recordWhatsAppQuotaAdjustment } from "@/lib/whatsappQuota";
@@ -21,6 +22,8 @@ export async function GET(request: Request) {
           b.business_type,
           b.is_team_business,
           b.max_staff,
+          b.max_receptionists,
+          (SELECT COUNT(*) FROM users r WHERE r.business_id=b.id AND r.role='RECEPTIONIST' AND r.is_active=TRUE) AS receptionist_count,
           b.whatsapp_monthly_limit,
           b.booking_questions_enabled,
           DATE_FORMAT(UTC_DATE(),'%Y-%m-01') AS whatsapp_month_start,
@@ -82,6 +85,8 @@ export async function POST(request: Request) {
     const ownerPhone = typeof body.ownerPhone === "string" ? body.ownerPhone.trim() : "";
     const password = typeof body.initialPassword === "string" ? body.initialPassword : "";
     const maxStaff = Number(body.maxStaff ?? 5);
+    const maxReceptionists = parseReceptionistLimit(body.maxReceptionists ?? 0);
+    if (maxReceptionists === null) return Response.json({message:"Receptionist allowance must be 0–100"},{status:400});
     const whatsappMonthlyLimit = parseWhatsAppAllowance(body.whatsappMonthlyLimit ?? 0);
     const bookingQuestionsEnabled = body.bookingQuestionsEnabled === true || body.bookingQuestionsEnabled === "true";
     const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt.trim() : "";
@@ -111,9 +116,9 @@ export async function POST(request: Request) {
       `
         INSERT INTO businesses (
           name, phone, email, address, description,
-          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, booking_questions_enabled, is_active
+          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, booking_questions_enabled, max_receptionists, is_active
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
       `,
       [
         name,
@@ -127,6 +132,7 @@ export async function POST(request: Request) {
         expiresAt + " 23:59:59",
         whatsappMonthlyLimit,
         bookingQuestionsEnabled,
+        maxReceptionists,
       ],
     );
 
