@@ -111,3 +111,28 @@ test("platform sets receptionist allowance and cannot reduce below active accoun
   assert.match(f.writes.at(-1)[0],/max_receptionists = \?/);
   assert.deepEqual(f.writes.at(-1)[1],[4,5]);
 });
+
+test("platform admin independently configures both WhatsApp switches at business creation and edit",async()=>{
+  const f=fixture();
+  assert.equal((await create({whatsappRemindersEnabled:"false"})).status,400);
+  assert.equal((await create({whatsappConfirmationsEnabled:true},false)).status,401);
+  assert.equal((await create({})).status,201);
+  let write=f.writes.find(([sql])=>sql.includes("INSERT INTO businesses"));
+  assert.deepEqual(write[1].slice(12,14),[false,false]);
+  assert.equal((await create({whatsappRemindersEnabled:false,whatsappConfirmationsEnabled:true})).status,201);
+  write=f.writes.filter(([sql])=>sql.includes("INSERT INTO businesses")).at(-1);
+  assert.deepEqual(write[1].slice(12,14),[false,true]);
+  const prior=f.writes.length;
+  assert.equal((await patch({whatsappRemindersEnabled:"true"})).status,400);
+  assert.equal((await patch({whatsappConfirmationsEnabled:false},false)).status,401);
+  assert.equal(f.writes.length,prior);
+  for(const [reminders,confirmations] of [[true,true],[true,false],[false,true],[false,false]]){
+    assert.equal((await patch({whatsappRemindersEnabled:reminders,whatsappConfirmationsEnabled:confirmations})).status,200);
+    const [sql,values]=f.writes.at(-1);
+    assert.match(sql,/whatsapp_reminders_version = whatsapp_reminders_version \+ IF\(whatsapp_reminders_enabled <> \?, 1, 0\), whatsapp_reminders_enabled = \?/);
+    assert.match(sql,/whatsapp_confirmations_version = whatsapp_confirmations_version \+ IF\(whatsapp_confirmations_enabled <> \?, 1, 0\), whatsapp_confirmations_enabled = \?/);
+    assert.deepEqual(values,[reminders,reminders,confirmations,confirmations,5]);
+  }
+  assert.equal((await patch({whatsappConfirmationsEnabled:true})).status,200);
+  assert.doesNotMatch(f.writes.at(-1)[0],/whatsapp_reminders_enabled/);
+});

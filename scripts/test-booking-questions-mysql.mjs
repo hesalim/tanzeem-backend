@@ -26,12 +26,14 @@ test("MySQL 8 booking questions migration and transactional booking", {skip:proc
     "CREATE TABLE customers (id BIGINT PRIMARY KEY AUTO_INCREMENT,business_id BIGINT,first_name VARCHAR(100),last_name VARCHAR(100),phone VARCHAR(40),email VARCHAR(200),is_active BOOLEAN DEFAULT TRUE)",
     "CREATE TABLE appointments (id BIGINT PRIMARY KEY AUTO_INCREMENT,business_id BIGINT,customer_id BIGINT,staff_id BIGINT,start_at DATETIME,end_at DATETIME,status VARCHAR(30),total_price DECIMAL(10,2),participant_count INT,session_type VARCHAR(20),max_participants INT,notes TEXT,created_by_user_id BIGINT,reservation_expires_at DATETIME NULL)",
     "CREATE TABLE appointment_services (appointment_id BIGINT,service_id BIGINT,price DECIMAL(10,2),duration_minutes INT)",
-    "CREATE TABLE appointment_reminders (id BIGINT PRIMARY KEY AUTO_INCREMENT,appointment_id BIGINT,business_id BIGINT,channel VARCHAR(20),scheduled_at DATETIME,status VARCHAR(20),attempt_count INT)",
+    "CREATE TABLE appointment_reminders (id BIGINT PRIMARY KEY AUTO_INCREMENT,appointment_id BIGINT,business_id BIGINT,channel VARCHAR(20),scheduled_at DATETIME,status VARCHAR(20),attempt_count INT,provider_message_id VARCHAR(255))",
   ];
   for(const statement of ddl) await pool.query(statement+" ENGINE=InnoDB");
-  const migration=await readFile(new URL("../database/migrations/20270101_booking_questions.sql",import.meta.url),"utf8");
-  for(const statement of migration.split(";").filter(s=>s.trim())) await pool.query(statement);
-  await pool.query("INSERT INTO businesses(id) VALUES(2),(9)");
+  for(const name of ["20261228_whatsapp.sql","20270101_whatsapp_quota.sql","20270101_booking_questions.sql","20270101_whatsapp_quota_confirmations.sql"]){
+    const migration=await readFile(new URL("../database/migrations/"+name,import.meta.url),"utf8");
+    for(const statement of migration.split(";").filter(s=>s.trim())) await pool.query(statement);
+  }
+  await pool.query("INSERT INTO businesses(id,whatsapp_reminders_enabled,whatsapp_confirmations_enabled) VALUES(2,TRUE,TRUE),(9,FALSE,FALSE)");
   await pool.query("INSERT INTO users(id,role,business_id) VALUES(1,'OWNER',2),(8,'STAFF',2),(9,'OWNER',9)");
   await pool.query("INSERT INTO business_sites VALUES('synthetic',2,TRUE)");
   await pool.query("INSERT INTO services VALUES(7,2,'Workshop',20,60,'INDIVIDUAL','PRIVATE',NULL,TRUE),(99,9,'Foreign',30,60,'INDIVIDUAL','PRIVATE',NULL,TRUE)");
@@ -71,7 +73,8 @@ test("MySQL 8 booking questions migration and transactional booking", {skip:proc
   assert.equal((await answers(request("GET",undefined,2,"STAFF",8,6),id)).status,200);
   assert.equal((await save(request("PUT",{version,questions:[]}))).status,200);
   assert.deepEqual((await (await answers(request("GET"),id)).json()).answers,snapshot.answers);
-  assert.equal(Number((await pool.query("SELECT COUNT(*) n FROM appointment_reminders"))[0][0].n),1);
+  assert.equal(Number((await pool.query("SELECT COUNT(*) n FROM appointment_reminders"))[0][0].n),2);
+  assert.equal(Number((await pool.query("SELECT COUNT(*) n FROM appointment_reminders WHERE message_type='CONFIRMATION'"))[0][0].n),1);
   assert.equal((await book(request("POST",{...bookingBody,startAt:"2099-01-05 12:00:00",bookingAnswers:{[q.id]:"Juice"}}),slug)).status,409);
   assert.equal(Number((await pool.query("SELECT COUNT(*) n FROM appointments"))[0][0].n),1);
 });

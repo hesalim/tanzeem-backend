@@ -15,6 +15,8 @@ Object.assign(process.env, {
   WHATSAPP_ACCESS_TOKEN: randomUUID(),
   WHATSAPP_TEMPLATE_LANGUAGE: "en",
   WHATSAPP_TEMPLATE_APPROVED: "true",
+  WHATSAPP_CONFIRMATION_TEMPLATE_LANGUAGE: "en_US",
+  WHATSAPP_CONFIRMATION_TEMPLATE_APPROVED: "true",
   WHATSAPP_API_VERSION: "v23.0",
   WHATSAPP_SEND_ENABLED: "true",
   WHATSAPP_TEST_MODE: "false",
@@ -34,11 +36,12 @@ function setup({
   code = 200,
   limit = 10,
   alreadyUsed = 0,
+  jobs = [{ id: "1", type: "REMINDER" }],
 } = {}) {
   const calls = [],
     writes = [];
-  let claimed = false,
-    committed = false;
+  const claimed = new Set(), cancelled = new Set();
+  let committed = false;
   const row = {
     phone,
     attempt_count: count,
@@ -50,13 +53,17 @@ function setup({
     day_label: "30 December 2026",
     time_label: "3:00 PM",
   };
-  mock.method(pool, "query", async () => [[{ reminder_id: "1" }]]);
-  let used = alreadyUsed;
+  mock.method(pool, "query", async (sql, types) => {
+    assert.match(sql,/message_type IN/);
+    return [jobs.filter(job=>types.includes(job.type) && !claimed.has(job.id) && !cancelled.has(job.id)).map(job=>({reminder_id:job.id,message_type:job.type}))];
+  });
+  const usage = new Map([[5,alreadyUsed]]);
+  const used = id=>usage.get(id)??0;
   const attempts = new Map();
   let queue = Promise.resolve();
   // Serialize fake transactions; the real MySQL test exercises actual lock contention.
   mock.method(pool, "getConnection", async () => {
-    let unlock;
+    let unlock, currentJob;
     return {
       beginTransaction: async () => {
         const previous = queue;
@@ -70,17 +77,23 @@ function setup({
         unlock?.();
       },
       query: async (sql, params) => {
-        if (sql.includes("whatsapp_reminder_consent")) {
-          assert.deepEqual(params, [5, 6, "12025550101"]);
-          return [consent ? [{}] : []];
+        if (sql.includes("whatsapp_reminder_consent") || sql.includes("whatsapp_confirmation_consent")) {
+          assert.equal(sql.includes("whatsapp_confirmation_consent"),currentJob.type==="CONFIRMATION");
+          assert.deepEqual(params, [currentJob.business??5, currentJob.customer??6, "12025550101"]);
+          return [(currentJob.consent??consent) ? [{}] : []];
         }
         if (sql.includes("FROM appointment_reminders r")) {
           assert.match(sql, /a.status='CONFIRMED' AND a.start_at>NOW\(\)/);
-          return [claimed ? [] : [row]];
+          assert.match(sql, /r.feature_version=b.whatsapp_reminders_version/);
+          assert.match(sql, /r.feature_version=b.whatsapp_confirmations_version/);
+          assert.match(sql, /r.send_before>NOW\(\)/);
+          currentJob=jobs.find(job=>job.id===params[0]&&job.type===params[1]);
+          if(!currentJob || claimed.has(currentJob.id) || cancelled.has(currentJob.id) || currentJob.enabled===false || currentJob.expired || currentJob.cancelled || currentJob.stale) return [[]];
+          return [[{...row,business_id:currentJob.business??5,customer_id:currentJob.customer??6}]];
         }
-        if (sql.includes("SELECT whatsapp_monthly_limit")) return [[{ whatsapp_monthly_limit: limit }]];
+        if (sql.includes("SELECT whatsapp_monthly_limit")) return [[{ whatsapp_monthly_limit: currentJob?.limit??limit }]];
         if (sql.includes("UTC_DATE()")) return [[{ month_start: "2027-01-01" }]];
-        if (sql.includes("FROM whatsapp_usage_months")) return [[{ topup_messages: 0, consumed_messages: used }]];
+        if (sql.includes("FROM whatsapp_usage_months")) return [[{ topup_messages: 0, consumed_messages: used(params[0]) }]];
         if (sql.includes("FROM whatsapp_message_attempts")) {
           if (sql.includes("provider_message_id=? OR")) {
             return [[...attempts.values()].filter(a => a.provider_message_id === params[0] ||
@@ -93,8 +106,8 @@ function setup({
       execute: async (sql, params) => {
         writes.push([sql, params]);
         if (sql.includes("consumed_messages <")) {
-          if (used >= limit) return [{ affectedRows: 0 }];
-          used++;
+          if (used(params[0]) >= params[2]) return [{ affectedRows: 0 }];
+          usage.set(params[0],used(params[0])+1);
         } else if (sql.includes("INSERT INTO whatsapp_message_attempts")) {
           attempts.set(params[0], { attempt_id: params[0], business_id: params[1], month_start: params[2],
             message_type: params[3], status: "RESERVED", quota_held: 1, provider_message_id: null });
@@ -104,12 +117,14 @@ function setup({
           a.quota_held = Number(params[1]);
           a.provider_message_id ??= params[2];
         } else if (sql.includes("consumed_messages=consumed_messages-1")) {
-          used--;
+          usage.set(params[0],used(params[0])-1);
         } else if (sql.includes("consumed_messages=consumed_messages+1")) {
-          used++;
+          usage.set(params[0],used(params[0])+1);
         } else if (sql.includes("UPDATE appointment_reminders SET status='SENDING',")) {
-          if (claimed) return [{ affectedRows: 0 }];
-          claimed = true;
+          if (claimed.has(params[2])) return [{ affectedRows: 0 }];
+          claimed.add(params[2]);
+        } else if (sql.includes("UPDATE appointment_reminders SET status='CANCELLED'")) {
+          cancelled.add(params[0]);
         }
         return [{ affectedRows: 1 }];
       },
@@ -123,12 +138,12 @@ function setup({
     if (!code) throw Error("timeout");
     return Response.json(
       code === 200
-        ? { messages: [{ id: "wamid.test" }] }
+        ? { messages: [{ id: calls.length===1?"wamid.test":"wamid.test."+calls.length }] }
         : { error: { code: 123 } },
       { status: code },
     );
   });
-  return { calls, writes, attempts, used: () => used };
+  return { calls, writes, attempts, used: (business=5) => used(business), cancelled };
 }
 test("authorization and release gate precede claims", async () => {
   const { writes } = setup();
@@ -233,13 +248,14 @@ test("challenge, signature, sender filter, opt-out and delivery transitions", as
   await receive(callback("other"));
   assert.equal(writes.length, 0);
   assert.equal((await receive(callback())).status, 200);
-  assert.match(writes[0][0], /revoked_at=NOW/);
+  assert.match(writes[0][0], /whatsapp_reminder_consent SET revoked_at=NOW/);
+  assert.match(writes[1][0], /whatsapp_confirmation_consent SET revoked_at=NOW/);
   assert.deepEqual(
-    writes.slice(1).map((w) => w[1][4]),
+    writes.slice(2).map((w) => w[1][4]),
     ["SENT", "DELIVERED", "READ", "FAILED"],
   );
-  assert.equal(writes[3][1][3], true);
-  assert.equal(writes[4][1][1], false);
+  assert.equal(writes[4][1][3], true);
+  assert.equal(writes[5][1][1], false);
 });
 
 
@@ -286,4 +302,76 @@ test("signed failure, replay and late positive evidence reconcile a credit exact
     assert.equal(fixture.used(), 1);
   }
   assert.equal([...fixture.attempts.values()][0].status, "READ");
+});
+
+test("confirmation uses its separately approved template and exact five ordered fields; concurrent cron claims send only once", async()=>{
+  const f=setup({jobs:[{id:"1",type:"CONFIRMATION"}]});
+  for(const r of await Promise.all([run(request()),run(request())])) assert.equal(r.status,200);
+  assert.equal(f.calls.length,1);
+  const body=f.calls[0][1];
+  assert.equal(body.template.name,"appointment_confirmation");
+  assert.equal(body.template.language.code,"en_US");
+  assert.deepEqual(body.template.components[0].parameters.map(p=>p.text),["Sam","Studio","Cut","30 December 2026","3:00 PM"]);
+  assert.equal([...f.attempts.values()][0].message_type,"CONFIRMATION");
+  assert.equal(f.used(),1);
+});
+test("unapproved confirmation does not send or starve an approved reminder; the reverse is independent",async()=>{
+  for(const disabled of ["WHATSAPP_CONFIRMATION_TEMPLATE_APPROVED","WHATSAPP_TEMPLATE_APPROVED"]){
+    const f=setup({jobs:[{id:"1",type:"CONFIRMATION"},{id:"2",type:"REMINDER"}]});
+    process.env[disabled]="false";
+    try {
+      assert.equal((await run(request())).status,200);
+      assert.equal(f.calls.length,1);
+      assert.equal(f.calls[0][1].template.name,disabled.includes("CONFIRMATION")?"appointment_reminder":"appointment_confirmation");
+      assert.equal(f.cancelled.size,0);
+    } finally {process.env[disabled]="true";mock.restoreAll();}
+  }
+});
+for(const [reminders,confirmations] of [[false,false],[true,false],[false,true],[true,true]]){
+  test(`per-business switches: reminders=${reminders}, confirmations=${confirmations}`,async()=>{
+    const f=setup({jobs:[{id:"1",type:"REMINDER",enabled:reminders},{id:"2",type:"CONFIRMATION",enabled:confirmations}]});
+    assert.equal((await run(request())).status,200);
+    const expected=[...(reminders?["appointment_reminder"]:[]),...(confirmations?["appointment_confirmation"]:[])];
+    assert.deepEqual(f.calls.map(c=>c[1].template.name),expected);
+    assert.equal(f.used(),expected.length);
+    assert.equal(f.cancelled.size,2-expected.length);
+  });
+}
+test("expired confirmations, previously disabled jobs, cancelled appointments and missing separate confirmation consent are never sent",async()=>{
+  const f=setup({jobs:[
+    {id:"1",type:"CONFIRMATION",expired:true},
+    {id:"2",type:"CONFIRMATION",stale:true},
+    {id:"3",type:"CONFIRMATION",cancelled:true},
+    {id:"4",type:"CONFIRMATION",consent:false},
+    {id:"5",type:"REMINDER",consent:true},
+    {id:"6",type:"REMINDER",stale:true}
+  ]});
+  assert.equal((await run(request())).status,200);
+  assert.deepEqual(f.calls.map(c=>c[1].template.name),["appointment_reminder"]);
+  assert.equal(f.used(),1);
+  assert.equal(f.cancelled.size,5);
+});
+test("one shared credit across confirmation and reminder cannot be exceeded or affect another business",async()=>{
+  const f=setup({limit:1,jobs:[
+    {id:"1",type:"CONFIRMATION"},{id:"2",type:"REMINDER"},
+    {id:"3",type:"CONFIRMATION",business:9,customer:18}
+  ]});
+  const r=await run(request());assert.equal(r.status,200);
+  assert.equal((await r.json()).quotaLimited,1);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.used(5),1);
+  assert.equal(f.used(9),1);
+  assert.deepEqual([...f.attempts.values()].map(a=>[a.business_id,a.message_type]),[[5,"CONFIRMATION"],[9,"CONFIRMATION"]]);
+});
+test("confirmation accepted, webhook replay and failure share the exact same accounting",async()=>{
+  const f=setup({limit:1,jobs:[{id:"1",type:"CONFIRMATION"}]});
+  assert.equal((await run(request())).status,200);
+  assert.equal(f.used(),1);
+  for(const state of ["failed","failed","read","failed","delivered"]){
+    assert.equal((await receive(callback("456",false,[state]))).status,200);
+  }
+  assert.equal(f.used(),1);
+  const attempt=[...f.attempts.values()][0];
+  assert.equal(attempt.message_type,"CONFIRMATION");
+  assert.equal(attempt.status,"READ");
 });

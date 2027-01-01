@@ -1,3 +1,4 @@
+import { scheduleWhatsAppOnConfirmation } from "@/lib/booking/reminders";
 import { canScheduleTeam } from "@/lib/permissions";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { NextResponse } from "next/server";
@@ -263,7 +264,12 @@ export async function PATCH(
       );
     }
 
-    if (status === "CANCELLED") {
+    // Only an actual pending-to-confirmed transition queues a confirmation.
+    if (status === "CONFIRMED" && ["PENDING","PENDING_DEPOSIT"].includes(appointment.status)) {
+      await scheduleWhatsAppOnConfirmation(connection, { appointmentId: Number(id), businessId });
+    }
+
+    if (status === "CANCELLED" || status === "COMPLETED") {
       await connection.execute(
         `
           UPDATE appointment_reminders

@@ -4,7 +4,7 @@ import {
   assertCustomerInBusiness,
   lockStaffForUpdate,
 } from "@/lib/booking/lockStaff";
-import { insertWhatsAppReminder } from "@/lib/booking/reminders";
+import { insertWhatsAppConfirmation, insertWhatsAppReminder } from "@/lib/booking/reminders";
 import {
   validateIndividualBooking,
   type ValidatedIndividualBooking,
@@ -130,6 +130,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     startMinutes: validated.startMinutes,
   });
 
+  await insertWhatsAppConfirmation(connection, { appointmentId, businessId: validated.businessId });
+
   return {
     appointmentId,
     staffId: validated.staffId,
@@ -141,3 +143,4 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 }
 
 export { insertAppointmentServices };
+
