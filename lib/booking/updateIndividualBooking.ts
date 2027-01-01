@@ -90,6 +90,10 @@ WHERE id = ?
     );
   }
 
+  if (Number(previous.customer_id) !== input.customerId) {
+    await connection.execute("UPDATE appointments SET booking_answers=NULL WHERE id=? AND business_id=?", [input.appointmentId,input.businessId]);
+  }
+
   await connection.execute(
     `
       DELETE FROM appointment_services
@@ -120,3 +124,4 @@ WHERE id = ?
     staffId: validated.staffId,
   };
 }
+

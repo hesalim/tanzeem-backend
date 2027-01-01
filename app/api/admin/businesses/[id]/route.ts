@@ -71,6 +71,17 @@ export async function PATCH(
       values.push(raw === null || raw === "" ? null : raw.length === 10 ? raw + " 23:59:59" : raw.replace("T", " ") + ":00");
     }
 
+    if ("bookingQuestionsEnabled" in body && typeof body.bookingQuestionsEnabled !== "boolean") {
+      return NextResponse.json({message:"Invalid booking questions setting"},{status:400});
+    }
+    if (typeof body.bookingQuestionsEnabled === "boolean") {
+      // Invalidate a previously loaded public form whenever its access changes.
+      fields.push("booking_questions_version = booking_questions_version + IF(booking_questions_enabled <> ?, 1, 0)");
+      values.push(body.bookingQuestionsEnabled);
+      fields.push("booking_questions_enabled = ?");
+      values.push(body.bookingQuestionsEnabled);
+    }
+
     if (typeof body.isActive === "boolean") {
       fields.push("is_active = ?");
       values.push(body.isActive);

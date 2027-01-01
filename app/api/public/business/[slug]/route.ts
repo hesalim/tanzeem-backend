@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
+import { applicableQuestions, formFromRow } from "@/lib/bookingQuestions";
 
 export async function GET(
   request: Request,
@@ -26,7 +27,8 @@ export async function GET(
         bs.address,
 
         b.name AS business_name,
-        b.phone AS business_phone
+        b.phone AS business_phone,
+        b.booking_questions_enabled, b.booking_questions_version, b.booking_questions
 
       FROM business_sites bs
 
@@ -72,6 +74,9 @@ FROM services
     const { searchParams } = new URL(request.url);
 
     const serviceId = Number(searchParams.get("serviceId"));
+
+    const form = formFromRow(site);
+    const bookingQuestions = serviceId ? applicableQuestions(form,serviceId) : (form.enabled ? form.questions : []);
 
     let staffRows: any;
 
@@ -165,10 +170,13 @@ FROM services
         services: serviceRows,
         staff: staffRows,
         gallery: galleryRows,
+        bookingQuestions,
+        bookingQuestionsVersion: form.version,
       },
       {
         headers: {
           "Access-Control-Allow-Origin": "http://127.0.0.1:5500",
+          "Cache-Control": "no-store",
         },
       },
     );
@@ -185,3 +193,4 @@ FROM services
     );
   }
 }
+

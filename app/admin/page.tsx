@@ -14,7 +14,7 @@ type WhatsAppUsage = {
   whatsapp_reminder_messages: number;
   whatsapp_confirmation_messages: number;
 };
-type Business = WhatsAppUsage & { id:number; name:string; business_type:string|null; email:string|null; phone:string|null; is_active:number|boolean; staff_count:number; max_staff:number; subscription_expires_at:string|null; owner_user_id:number|null; owner_name:string|null; owner_email:string|null; created_at:string };
+type Business = WhatsAppUsage & { booking_questions_enabled:number|boolean; id:number; name:string; business_type:string|null; email:string|null; phone:string|null; is_active:number|boolean; staff_count:number; max_staff:number; subscription_expires_at:string|null; owner_user_id:number|null; owner_name:string|null; owner_email:string|null; created_at:string };
 type Staff = { id:number; first_name:string; last_name:string|null; email:string|null; phone:string|null; is_owner:number|boolean; is_active:number|boolean; user_id:number|null };
 
 function whatsappUsage(b: WhatsAppUsage) {
@@ -80,6 +80,7 @@ export default function AdminDashboardPage() {
       whatsappMonthlyLimit:Number(form.get("whatsappMonthlyLimit")),
       whatsappTopup:topup,
       whatsappTopupRequestId:topupRequestId,
+      bookingQuestionsEnabled:form.get("bookingQuestionsEnabled")==="true",
       expiresAt:String(form.get("expiresAt")||"") || null,
     };
     try {
@@ -204,6 +205,7 @@ export default function AdminDashboardPage() {
         <label>Address<input name="address"/></label>
         <label>Maximum additional active staff (owner excluded)<input name="maxStaff" type="number" min="0" max="500" defaultValue="5" required/><small>Only active non-owner employees count toward this allowance.</small></label>
         <label>Monthly WhatsApp message allowance<input name="whatsappMonthlyLimit" type="number" min="0" max="1000000" step="1" defaultValue="0" required/><small>Shared by reminders and future confirmation messages. Zero disables sending until you add credits. Resets each UTC calendar month.</small></label>
+        <label style={{display:"flex",flexDirection:"row",alignItems:"center",gap:8}}><input style={{width:"auto"}} name="bookingQuestionsEnabled" type="checkbox" value="true"/>Enable custom booking questions</label>
         <label>Access expiration date<input name="expiresAt" type="date" required/><small>You can extend this manually when the business renews.</small></label>
         <div className="form-section-title">OWNER ACCOUNT</div>
         <div className="form-grid"><label>First name<input name="ownerFirstName" required/></label><label>Last name<input name="ownerLastName"/></label></div>
@@ -233,6 +235,8 @@ export default function AdminDashboardPage() {
         </div>
         <label>Monthly WhatsApp message allowance<input name="whatsappMonthlyLimit" type="number" min="0" max="1000000" step="1" defaultValue={editingBusiness.whatsapp_monthly_limit} required/><small>This is the ongoing monthly allowance shared by reminders and future confirmations. Pending messages reserve credits.</small></label>
         <label>Add extra messages this month<input name="whatsappTopup" type="number" min="0" max="1000000" step="1" defaultValue="0" required/><small>Extra messages are available immediately after saving and expire at the next UTC month. This does not change the recurring allowance.</small></label>
+        <label style={{display:"flex",flexDirection:"row",alignItems:"center",gap:8}}><input style={{width:"auto"}} name="bookingQuestionsEnabled" type="checkbox" value="true" defaultChecked={Boolean(editingBusiness.booking_questions_enabled)}/>Enable custom booking questions</label>
+        <small>Owners can manage forms in the app. Turning this off keeps past answers.</small>
         <label>Access expiration date<input name="expiresAt" type="date" defaultValue={editingBusiness.subscription_expires_at?new Date(editingBusiness.subscription_expires_at).toISOString().slice(0,10):""}/><small>Leave blank for no automatic expiry. Set a new date when you renew the business.</small></label>
         <div className="modal-actions"><button type="button" className="quiet-button" onClick={()=>setEditingBusiness(null)} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save business changes"}</button></div>
       </form>

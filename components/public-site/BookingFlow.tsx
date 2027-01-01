@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { AnswerValue, BookingQuestion } from "@/lib/bookingQuestions";
+import BookingQuestions, { type AnswerMap } from "./BookingQuestions";
 
 type Service = {
   id: number;
@@ -29,6 +31,14 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
   const [selectedStaff, setSelectedStaff] = useState<Staff | null>(null);
 
   const [isLoadingStaff, setIsLoadingStaff] = useState(false);
+  const [questions,setQuestions] = useState<BookingQuestion[]>([]);
+  const [formVersion,setFormVersion] = useState<number|undefined>(undefined);
+  const [answers,setAnswers] = useState<AnswerMap>({});
+  const [formReady,setFormReady] = useState(false);
+  const [serviceError,setServiceError] = useState("");
+  const serviceRequest = useRef(0);
+  const slotRequest = useRef(0);
+  const bookingLock = useRef(false);
 
   const [selectedDate, setSelectedDate] = useState("");
   const [slots, setSlots] = useState<any[]>([]);
@@ -46,31 +56,62 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
   const [bookingSuccess, setBookingSuccess] = useState(false);
 
   async function selectService(service: Service) {
+    const requestId=++serviceRequest.current;
+    ++slotRequest.current;
     setSelectedService(service);
     setSelectedStaff(null);
+    setSelectedDate("");
+    setSelectedSlot(null);
+    setSlots([]);
+    setIsLoadingSlots(false);
     setStaff([]);
+    setQuestions([]);
+    setAnswers({});
+    setFormVersion(undefined);
+    setFormReady(false);
+    setServiceError("");
+    setBookingError("");
+    setBookingSuccess(false);
     setIsLoadingStaff(true);
 
     try {
       const response = await fetch(
-        `/api/public/business/${slug}?serviceId=${service.id}`,
+        `/api/public/business/${encodeURIComponent(slug)}?serviceId=${service.id}`,{cache:"no-store"},
       );
-
-      if (!response.ok) {
-        return;
-      }
-
+      if (!response.ok) throw new Error("Could not load available team members and booking questions.");
       const data = await response.json();
-
+      if (requestId !== serviceRequest.current) return;
       setStaff(data.staff ?? []);
+      setQuestions(data.bookingQuestions ?? []);
+      setFormVersion(data.bookingQuestionsVersion);
+      setFormReady(true);
+    } catch {
+      if(requestId===serviceRequest.current) setServiceError("Could not load this service. Please go back and try again.");
     } finally {
-      setIsLoadingStaff(false);
+      if(requestId===serviceRequest.current) setIsLoadingStaff(false);
+    }
+  }
+  async function refreshQuestions(service:Service) {
+    setFormReady(false);
+    try {
+      const res=await fetch(`/api/public/business/${encodeURIComponent(slug)}?serviceId=${service.id}`,{cache:"no-store"});
+      if(!res.ok) throw new Error();
+      const data=await res.json();
+      setQuestions(data.bookingQuestions??[]);
+      setFormVersion(data.bookingQuestionsVersion);
+      setAnswers({});
+      setFormReady(true);
+      setBookingError("The booking questions changed. Please review the updated form and submit again.");
+    } catch {
+      setBookingError("Could not reload the booking questions. Please go back and try again.");
     }
   }
   async function loadSlots(date: string, staffMember: Staff, service: Service) {
+    const requestId=++slotRequest.current;
     setSelectedDate(date);
     setSelectedSlot(null);
     setSlots([]);
+    setIsLoadingSlots(false);
 
     if (!date) {
       return;
@@ -89,13 +130,15 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
 
       const data = await response.json();
 
-      setSlots(data.slots ?? []);
+      if(requestId===slotRequest.current) setSlots(data.slots ?? []);
+    } catch {
+      if(requestId===slotRequest.current) setBookingError("Could not load times. Try again.");
     } finally {
-      setIsLoadingSlots(false);
+      if(requestId===slotRequest.current) setIsLoadingSlots(false);
     }
   }
   async function confirmBooking() {
-    if (!selectedService || !selectedStaff || !selectedSlot) {
+    if (!selectedService || !selectedStaff || !selectedSlot || !formReady || bookingLock.current) {
       return;
     }
 
@@ -104,6 +147,14 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
       return;
     }
 
+    for (const q of questions) {
+      const a=answers[q.id];
+      if(q.required && (a===undefined || a==="" || (typeof a==="string"&&!a.trim()) || (Array.isArray(a)&&a.length===0))) {
+        setBookingError(`Please answer: ${q.label}`);
+        return;
+      }
+    }
+    bookingLock.current=true;
     setBookingError("");
     setIsBooking(true);
 
@@ -119,6 +170,8 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
           phone,
           email,
           notes,
+          bookingQuestionsVersion:formVersion,
+          bookingAnswers:answers,
 
           staffId: selectedStaff.id,
           serviceId: selectedService.id,
@@ -130,6 +183,10 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
       const data = await response.json();
 
       if (!response.ok) {
+        if(data.code==="BOOKING_FORM_CHANGED") {
+          await refreshQuestions(selectedService);
+          return;
+        }
         setBookingError(data.message ?? "Failed to book appointment.");
 
         return;
@@ -139,6 +196,7 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
     } catch {
       setBookingError("Something went wrong. Please try again.");
     } finally {
+      bookingLock.current=false;
       setIsBooking(false);
     }
   }
@@ -220,8 +278,13 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
         <>
           <button
             type="button"
+            disabled={isBooking}
             onClick={() => {
+              ++serviceRequest.current;
+              ++slotRequest.current;
               setSelectedService(null);
+              setSelectedSlot(null);
+              setSlots([]);
               setSelectedStaff(null);
               setStaff([]);
             }}
@@ -255,7 +318,8 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
 
           {isLoadingStaff && <p>Loading team members...</p>}
 
-          {!isLoadingStaff && staff.length === 0 && (
+          {serviceError && <p role="alert">{serviceError}</p>}
+          {!isLoadingStaff && !serviceError && staff.length === 0 && (
             <p>No team member is currently available for this service.</p>
           )}
 
@@ -271,7 +335,8 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                 <button
                   key={member.id}
                   type="button"
-                  onClick={() => setSelectedStaff(member)}
+                  disabled={isBooking}
+                  onClick={() => {++slotRequest.current;setSelectedStaff(member);setSelectedDate("");setSlots([]);setSelectedSlot(null);setIsLoadingSlots(false);}}
                   style={{
                     textAlign: "left",
                     padding: "22px",
@@ -329,6 +394,7 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
 
                 <input
                   type="date"
+                  disabled={isBooking}
                   value={selectedDate}
                   min={new Date().toISOString().split("T")[0]}
                   onChange={(event) =>
@@ -377,6 +443,7 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                     <button
                       key={slot.startAt}
                       type="button"
+                      disabled={isBooking}
                       onClick={() => setSelectedSlot(slot)}
                       style={{
                         padding: "11px 16px",
@@ -570,8 +637,10 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                     />
                   </div>
 
+                  <BookingQuestions questions={questions} answers={answers} disabled={isBooking} onChange={(id:string,value:AnswerValue)=>setAnswers(old=>({...old,[id]:value}))}/>
+
                   {bookingError && (
-                    <p
+                    <p role="alert"
                       style={{
                         marginTop: "16px",
                         color: "#b42318",
@@ -584,7 +653,7 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
                   <button
                     type="button"
                     onClick={confirmBooking}
-                    disabled={isBooking}
+                    disabled={isBooking || !formReady}
                     style={{
                       marginTop: "22px",
                       width: "100%",
@@ -641,3 +710,4 @@ export default function BookingFlow({ slug, services }: BookingFlowProps) {
     </div>
   );
 }
+

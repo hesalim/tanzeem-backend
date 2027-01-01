@@ -22,6 +22,7 @@ export async function GET(request: Request) {
           b.is_team_business,
           b.max_staff,
           b.whatsapp_monthly_limit,
+          b.booking_questions_enabled,
           DATE_FORMAT(UTC_DATE(),'%Y-%m-01') AS whatsapp_month_start,
           COALESCE(q.topup_messages,0) AS whatsapp_topup_messages,
           COALESCE(q.consumed_messages,0) AS whatsapp_consumed_messages,
@@ -82,6 +83,7 @@ export async function POST(request: Request) {
     const password = typeof body.initialPassword === "string" ? body.initialPassword : "";
     const maxStaff = Number(body.maxStaff ?? 5);
     const whatsappMonthlyLimit = parseWhatsAppAllowance(body.whatsappMonthlyLimit ?? 0);
+    const bookingQuestionsEnabled = body.bookingQuestionsEnabled === true || body.bookingQuestionsEnabled === "true";
     const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt.trim() : "";
 
     if (!name || !businessType || !ownerFirstName || !ownerEmail || password.length < 10 || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || !Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
@@ -109,9 +111,9 @@ export async function POST(request: Request) {
       `
         INSERT INTO businesses (
           name, phone, email, address, description,
-          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, is_active
+          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, booking_questions_enabled, is_active
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
       `,
       [
         name,
@@ -124,6 +126,7 @@ export async function POST(request: Request) {
         maxStaff,
         expiresAt + " 23:59:59",
         whatsappMonthlyLimit,
+        bookingQuestionsEnabled,
       ],
     );
 

@@ -17,7 +17,10 @@ export type BookingErrorCode =
   | "TIME_OFF"
   | "CONFLICT"
   | "INVALID_PARTICIPANT_COUNT"
-  | "SLOT_UNAVAILABLE";
+  | "SLOT_UNAVAILABLE"
+  | "BUSINESS_NOT_AVAILABLE"
+  | "INVALID_BOOKING_ANSWERS"
+  | "BOOKING_FORM_CHANGED";
 
 export class BookingError extends Error {
   code: BookingErrorCode;
@@ -38,3 +41,4 @@ export class BookingError extends Error {
 export function isBookingError(error: unknown): error is BookingError {
   return error instanceof BookingError;
 }
+

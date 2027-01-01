@@ -78,3 +78,20 @@ test("edit recurring allowance and add one-off credits, with idempotent top-up r
   assert.equal(f.topup(),75);
   assert.equal((await patch({whatsappMonthlyLimit:1000000})).status,400);
 });
+
+test("platform admin can set booking questions access when creating or editing a business", async () => {
+  const f = fixture();
+  assert.equal((await create({whatsappMonthlyLimit:250,bookingQuestionsEnabled:"true"})).status,201);
+  const createWrite=f.writes.find(([sql])=>sql.includes("INSERT INTO businesses"));
+  assert.equal(createWrite[1][10],true);
+  const start=f.writes.length;
+  assert.equal((await patch({bookingQuestionsEnabled:true},false)).status,401);
+  assert.equal((await patch({bookingQuestionsEnabled:"true"})).status,400);
+  assert.equal(f.writes.length,start);
+  assert.equal((await patch({bookingQuestionsEnabled:true})).status,200);
+  const enable=f.writes.at(-1);
+  assert.match(enable[0],/booking_questions_version = booking_questions_version \+ IF\(booking_questions_enabled <> \?, 1, 0\)/);
+  assert.deepEqual(enable[1],[true,true,5]);
+  assert.equal((await patch({bookingQuestionsEnabled:false})).status,200);
+  assert.deepEqual(f.writes.at(-1)[1],[false,false,5]);
+});
