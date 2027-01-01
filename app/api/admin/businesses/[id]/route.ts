@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { ResultSetHeader } from "mysql2/promise";
 import pool from "@/lib/db";
 import { adminErrorResponse, requireAdmin } from "@/lib/adminAuth";
+import { MAX_WHATSAPP_ALLOWANCE, lockWhatsAppUsageMonth, parseWhatsAppAllowance, recordWhatsAppQuotaAdjustment } from "@/lib/whatsappQuota";
 
 export async function PATCH(
   request: Request,
@@ -9,7 +10,7 @@ export async function PATCH(
 ) {
   const connection = await pool.getConnection();
   try {
-    await requireAdmin(request);
+    const admin = await requireAdmin(request);
     const { id } = await params;
     const businessId = Number(id);
 
@@ -41,31 +42,24 @@ export async function PATCH(
       }
     }
 
+    let maxStaff: number | undefined;
     if (Object.prototype.hasOwnProperty.call(body, "maxStaff")) {
-      const maxStaff = Number(body.maxStaff);
+      maxStaff = Number(body.maxStaff);
       if (!Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
         return NextResponse.json({ message: "Staff allowance must be a whole number between 0 and 500" }, { status: 400 });
       }
-      await connection.beginTransaction();
-      const [businessRows]: any = await connection.query(
-        "SELECT id FROM businesses WHERE id = ? LIMIT 1 FOR UPDATE",
-        [businessId],
-      );
-      if (!businessRows.length) {
-        await connection.rollback();
-        return NextResponse.json({ message: "Business not found" }, { status: 404 });
-      }
-      const [countRows]: any = await connection.query(
-        `SELECT COUNT(*) AS active_staff_count FROM staff WHERE business_id = ? AND is_owner = FALSE AND is_active = TRUE`,
-        [businessId],
-      );
-      const activeStaff = Number(countRows[0]?.active_staff_count ?? 0);
-      if (maxStaff < activeStaff) {
-        await connection.rollback();
-        return NextResponse.json({ message: `This business already has ${activeStaff} active staff members. The allowance cannot be lower than the current active count.` }, { status: 409 });
-      }
-      fields.push("max_staff = ?");
-      values.push(maxStaff);
+    }
+    const monthlyLimit = Object.prototype.hasOwnProperty.call(body, "whatsappMonthlyLimit")
+      ? parseWhatsAppAllowance(body.whatsappMonthlyLimit) : undefined;
+    const topup = Object.prototype.hasOwnProperty.call(body, "whatsappTopup")
+      ? parseWhatsAppAllowance(body.whatsappTopup) : 0;
+    if (monthlyLimit === null || topup === null) {
+      return NextResponse.json({ message: "WhatsApp allowance and extra messages must be whole numbers between 0 and 1,000,000" }, { status: 400 });
+    }
+
+    const topupRequestId = typeof body.whatsappTopupRequestId === "string" ? body.whatsappTopupRequestId : "";
+    if (topup > 0 && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(topupRequestId)) {
+      return NextResponse.json({ message: "A valid request ID is required when adding extra messages" }, { status: 400 });
     }
 
     if (Object.prototype.hasOwnProperty.call(body, "expiresAt")) {
@@ -82,22 +76,75 @@ export async function PATCH(
       values.push(body.isActive);
     }
 
-    if (!fields.length) {
+    if (!fields.length && maxStaff === undefined && monthlyLimit === undefined && topup === 0) {
       return NextResponse.json({ message: "No changes supplied" }, { status: 400 });
     }
 
-    values.push(businessId);
-    const executor = connection;
-    const [result] = await executor.execute<ResultSetHeader>(
-      `UPDATE businesses SET ${fields.join(", ")}, updated_at = NOW() WHERE id = ?`,
-      values,
+    await connection.beginTransaction();
+    const [businessRows]: any = await connection.query(
+      "SELECT id,whatsapp_monthly_limit FROM businesses WHERE id = ? LIMIT 1 FOR UPDATE",
+      [businessId],
     );
-
-    if (!result.affectedRows) {
+    if (!businessRows.length) {
+      await connection.rollback();
       return NextResponse.json({ message: "Business not found" }, { status: 404 });
     }
+    if (topup > 0) {
+      const [existingTopup]: any = await connection.query(
+        "SELECT business_id,amount FROM whatsapp_quota_adjustments WHERE topup_request_id=? FOR UPDATE",
+        [topupRequestId],
+      );
+      if (existingTopup.length) {
+        await connection.rollback();
+        if (Number(existingTopup[0].business_id) !== businessId || Number(existingTopup[0].amount) !== topup) {
+          return NextResponse.json({ message: "This top-up request has already been used. Reload the business before making another adjustment." }, { status: 409 });
+        }
+        return NextResponse.json({ message: "This allowance adjustment was already applied" });
+      }
+    }
+    if (maxStaff !== undefined) {
+      const [countRows]: any = await connection.query(
+        "SELECT COUNT(*) AS active_staff_count FROM staff WHERE business_id = ? AND is_owner = FALSE AND is_active = TRUE",
+        [businessId],
+      );
+      const activeStaff = Number(countRows[0]?.active_staff_count ?? 0);
+      if (maxStaff < activeStaff) {
+        await connection.rollback();
+        return NextResponse.json({ message: `This business already has ${activeStaff} active staff members. The allowance cannot be lower than the current active count.` }, { status: 409 });
+      }
+      fields.push("max_staff = ?");
+      values.push(maxStaff);
+    }
+    if (monthlyLimit !== undefined || topup > 0) {
+      const previous = Number(businessRows[0].whatsapp_monthly_limit);
+      const limit = monthlyLimit ?? previous;
+      const usage = await lockWhatsAppUsageMonth(connection, businessId);
+      if (limit + usage.topup + topup > MAX_WHATSAPP_ALLOWANCE) {
+        await connection.rollback();
+        return NextResponse.json({ message: "Combined monthly allowance and extra messages cannot exceed 1,000,000" }, { status: 400 });
+      }
+      if (limit !== previous) {
+        fields.push("whatsapp_monthly_limit = ?");
+        values.push(limit);
+        await recordWhatsAppQuotaAdjustment(connection, businessId, admin.id, usage.month, "MONTHLY_LIMIT", limit - previous);
+      }
+      if (topup > 0) {
+        await connection.execute(
+          "UPDATE whatsapp_usage_months SET topup_messages=topup_messages+? WHERE business_id=? AND month_start=?",
+          [topup, businessId, usage.month],
+        );
+        await recordWhatsAppQuotaAdjustment(connection, businessId, admin.id, usage.month, "TOPUP", topup, topupRequestId);
+      }
+    }
 
-    if (connection) await connection.commit();
+    if (fields.length) {
+      values.push(businessId);
+      await connection.execute<ResultSetHeader>(
+        `UPDATE businesses SET ${fields.join(", ")}, updated_at = NOW() WHERE id = ?`,
+        values,
+      );
+    }
+    await connection.commit();
     return NextResponse.json({ message: "Business updated successfully" });
   } catch (error) {
     try { await connection.rollback(); } catch {}
@@ -109,3 +156,4 @@ export async function PATCH(
     connection.release();
   }
 }
+

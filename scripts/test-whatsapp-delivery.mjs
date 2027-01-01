@@ -4,6 +4,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { POST as run } from "../app/api/reminders/route.ts";
 import { POST as receive, GET } from "../app/api/webhooks/whatsapp/route.ts";
 import db from "../lib/db.ts";
+import { parseWhatsAppAllowance, nextWhatsAppAttemptState, holdsWhatsAppCredit } from "../lib/whatsappQuota.ts";
 const pool = db.default ?? db;
 
 const secret = randomUUID();
@@ -31,6 +32,8 @@ function setup({
   count = 0,
   phone = "+1 202 555 0101",
   code = 200,
+  limit = 10,
+  alreadyUsed = 0,
 } = {}) {
   const calls = [],
     writes = [];
@@ -48,28 +51,70 @@ function setup({
     time_label: "3:00 PM",
   };
   mock.method(pool, "query", async () => [[{ reminder_id: "1" }]]);
-  mock.method(pool, "getConnection", async () => ({
-    beginTransaction: async () => {},
-    rollback: async () => {},
-    release: () => {},
-    commit: async () => {
-      committed = true;
-    },
-    query: async (sql, params) => {
-      if (sql.includes("whatsapp_reminder_consent")) {
-        assert.deepEqual(params, [5, 6, "12025550101"]);
-        return [consent ? [{}] : []];
-      }
-      assert.match(sql, /a.status='CONFIRMED' AND a.start_at>NOW\(\)/);
-      return [[row]];
-    },
-    execute: async (sql, params) => {
-      writes.push([sql, params]);
-      if (claimed) return [{ affectedRows: 0 }];
-      claimed = true;
-      return [{ affectedRows: 1 }];
-    },
-  }));
+  let used = alreadyUsed;
+  const attempts = new Map();
+  let queue = Promise.resolve();
+  // Serialize fake transactions; the real MySQL test exercises actual lock contention.
+  mock.method(pool, "getConnection", async () => {
+    let unlock;
+    return {
+      beginTransaction: async () => {
+        const previous = queue;
+        queue = new Promise(resolve => { unlock = resolve; });
+        await previous;
+      },
+      rollback: async () => { unlock?.(); },
+      release: () => {},
+      commit: async () => {
+        committed = true;
+        unlock?.();
+      },
+      query: async (sql, params) => {
+        if (sql.includes("whatsapp_reminder_consent")) {
+          assert.deepEqual(params, [5, 6, "12025550101"]);
+          return [consent ? [{}] : []];
+        }
+        if (sql.includes("FROM appointment_reminders r")) {
+          assert.match(sql, /a.status='CONFIRMED' AND a.start_at>NOW\(\)/);
+          return [claimed ? [] : [row]];
+        }
+        if (sql.includes("SELECT whatsapp_monthly_limit")) return [[{ whatsapp_monthly_limit: limit }]];
+        if (sql.includes("UTC_DATE()")) return [[{ month_start: "2027-01-01" }]];
+        if (sql.includes("FROM whatsapp_usage_months")) return [[{ topup_messages: 0, consumed_messages: used }]];
+        if (sql.includes("FROM whatsapp_message_attempts")) {
+          if (sql.includes("provider_message_id=? OR")) {
+            return [[...attempts.values()].filter(a => a.provider_message_id === params[0] ||
+              (a.attempt_id === params[1] && a.provider_message_id === null))];
+          }
+          return [attempts.has(params[0]) ? [attempts.get(params[0])] : []];
+        }
+        throw new Error("Unexpected test query: " + sql);
+      },
+      execute: async (sql, params) => {
+        writes.push([sql, params]);
+        if (sql.includes("consumed_messages <")) {
+          if (used >= limit) return [{ affectedRows: 0 }];
+          used++;
+        } else if (sql.includes("INSERT INTO whatsapp_message_attempts")) {
+          attempts.set(params[0], { attempt_id: params[0], business_id: params[1], month_start: params[2],
+            message_type: params[3], status: "RESERVED", quota_held: 1, provider_message_id: null });
+        } else if (sql.includes("UPDATE whatsapp_message_attempts")) {
+          const a = attempts.get(params[3]);
+          a.status = params[0];
+          a.quota_held = Number(params[1]);
+          a.provider_message_id ??= params[2];
+        } else if (sql.includes("consumed_messages=consumed_messages-1")) {
+          used--;
+        } else if (sql.includes("consumed_messages=consumed_messages+1")) {
+          used++;
+        } else if (sql.includes("UPDATE appointment_reminders SET status='SENDING',")) {
+          if (claimed) return [{ affectedRows: 0 }];
+          claimed = true;
+        }
+        return [{ affectedRows: 1 }];
+      },
+    };
+  });
   mock.method(pool, "execute", async (...args) => {
     writes.push(args);
   });
@@ -83,7 +128,7 @@ function setup({
       { status: code },
     );
   });
-  return { calls, writes };
+  return { calls, writes, attempts, used: () => used };
 }
 test("authorization and release gate precede claims", async () => {
   const { writes } = setup();
@@ -118,10 +163,9 @@ test("one winning claim, committed before sending, five ordered parameters", asy
     body.template.components[0].parameters.map((x) => x.text),
     ["Sam", "Studio", "Cut", "30 December 2026", "3:00 PM"],
   );
-  assert.deepEqual(writes.at(-1)[1], [
-    "wamid.test",
-    body.biz_opaque_callback_data,
-  ]);
+  const finish = writes.find(([sql]) => sql.includes("UPDATE appointment_reminders SET provider_message_id=?"));
+  assert.deepEqual(finish[1], ["wamid.test", body.biz_opaque_callback_data]);
+  assert.ok(writes.some(([sql, params]) => sql.includes("UPDATE whatsapp_message_attempts") && params[0] === "ACCEPTED"));
 });
 for (const [code, count, expected] of [
   [429, 0, 5],
@@ -134,10 +178,13 @@ for (const [code, count, expected] of [
   test("outcome " + [code, count], async () => {
     const { writes } = setup({ code, count });
     assert.equal((await run(request())).status, 200);
-    assert.equal(writes.at(-1)[1][0], expected);
+    const outcome = writes.find(([sql]) => sql.includes("UPDATE appointment_reminders SET status='PENDING',scheduled_at=") || sql.includes("UPDATE appointment_reminders SET status=?,last_error=?"));
+    assert.equal(outcome[1][0], expected);
+    const ledger = writes.find(([sql]) => sql.includes("UPDATE whatsapp_message_attempts"));
+    assert.equal(ledger[1][1], code === 500 || code === 0);
   });
 }
-function callback(sender = "456", tamper = false) {
+function callback(sender = "456", tamper = false, statuses = ["sent", "delivered", "read", "failed"]) {
   const raw = JSON.stringify({
     object: "whatsapp_business_account",
     entry: [
@@ -149,7 +196,7 @@ function callback(sender = "456", tamper = false) {
             value: {
               metadata: { phone_number_id: sender },
               messages: [{ from: "12025550101", text: { body: "STOP" } }],
-              statuses: ["sent", "delivered", "read", "failed"].map(
+              statuses: statuses.map(
                 (status) => ({
                   status,
                   id: "wamid.test",
@@ -193,4 +240,50 @@ test("challenge, signature, sender filter, opt-out and delivery transitions", as
   );
   assert.equal(writes[3][1][3], true);
   assert.equal(writes[4][1][1], false);
+});
+
+
+test("monthly allowance exhausted: no API send or attempt is created", async () => {
+  const { calls, attempts, used } = setup({ limit: 2, alreadyUsed: 2 });
+  const response = await run(request());
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).quotaLimited, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(attempts.size, 0);
+  assert.equal(used(), 2);
+});
+
+test("accepted message keeps a reserved credit", async () => {
+  const first = setup({ limit: 1 });
+  assert.equal((await run(request())).status, 200);
+  assert.equal(first.used(), 1);
+  assert.equal([...first.attempts.values()][0].status, "ACCEPTED");
+});
+
+test("allowance inputs and monotone provider status", () => {
+  for (const bad of [-1, 1.5, "", null, true, "1e2", 1000001]) assert.equal(parseWhatsAppAllowance(bad), null);
+  assert.equal(parseWhatsAppAllowance("500"), 500);
+  assert.equal(parseWhatsAppAllowance(0), 0);
+  assert.equal(nextWhatsAppAttemptState("RESERVED", "UNKNOWN", "api"), "UNKNOWN");
+  assert.equal(nextWhatsAppAttemptState("ACCEPTED", "FAILED", "webhook"), "FAILED");
+  assert.equal(nextWhatsAppAttemptState("FAILED", "READ", "webhook"), "READ");
+  assert.equal(nextWhatsAppAttemptState("READ", "FAILED", "webhook"), "READ");
+  assert.equal(nextWhatsAppAttemptState("SENT", "ACCEPTED", "api"), "SENT");
+  assert.equal(holdsWhatsAppCredit("UNKNOWN"), true);
+  assert.equal(holdsWhatsAppCredit("FAILED"), false);
+});
+
+test("signed failure, replay and late positive evidence reconcile a credit exactly once", async () => {
+  const fixture = setup({ limit: 1 });
+  assert.equal((await run(request())).status, 200);
+  assert.equal(fixture.used(), 1);
+  for (const state of ["failed", "failed", "sent"]) {
+    assert.equal((await receive(callback("456", false, [state]))).status, 200);
+    assert.equal(fixture.used(), 0);
+  }
+  for (const state of ["delivered", "read", "failed", "delivered"]) {
+    assert.equal((await receive(callback("456", false, [state]))).status, 200);
+    assert.equal(fixture.used(), 1);
+  }
+  assert.equal([...fixture.attempts.values()][0].status, "READ");
 });

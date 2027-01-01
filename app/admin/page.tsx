@@ -2,8 +2,26 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
-type Business = { id:number; name:string; business_type:string|null; email:string|null; phone:string|null; is_active:number|boolean; staff_count:number; max_staff:number; subscription_expires_at:string|null; owner_user_id:number|null; owner_name:string|null; owner_email:string|null; created_at:string };
+type WhatsAppUsage = {
+  whatsapp_monthly_limit: number;
+  whatsapp_month_start: string;
+  whatsapp_topup_messages: number;
+  whatsapp_consumed_messages: number;
+  whatsapp_sent_messages: number;
+  whatsapp_delivered_messages: number;
+  whatsapp_pending_messages: number;
+  whatsapp_failed_messages: number;
+  whatsapp_reminder_messages: number;
+  whatsapp_confirmation_messages: number;
+};
+type Business = WhatsAppUsage & { id:number; name:string; business_type:string|null; email:string|null; phone:string|null; is_active:number|boolean; staff_count:number; max_staff:number; subscription_expires_at:string|null; owner_user_id:number|null; owner_name:string|null; owner_email:string|null; created_at:string };
 type Staff = { id:number; first_name:string; last_name:string|null; email:string|null; phone:string|null; is_owner:number|boolean; is_active:number|boolean; user_id:number|null };
+
+function whatsappUsage(b: WhatsAppUsage) {
+  const limit = Number(b.whatsapp_monthly_limit) + Number(b.whatsapp_topup_messages);
+  const used = Number(b.whatsapp_consumed_messages);
+  return { limit, used, remaining: Math.max(0, limit - used) };
+}
 
 export default function AdminDashboardPage() {
   const router = useRouter();
@@ -17,6 +35,7 @@ export default function AdminDashboardPage() {
   const [showCreate,setShowCreate] = useState(false);
   const [showStaff,setShowStaff] = useState(false);
   const [editingBusiness,setEditingBusiness] = useState<Business|null>(null);
+  const [topupRequestId,setTopupRequestId] = useState("");
   const [editingStaff,setEditingStaff] = useState<Staff|null>(null);
   const [saving,setSaving] = useState(false);
 
@@ -49,13 +68,18 @@ export default function AdminDashboardPage() {
   async function editBusiness(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if(!editingBusiness)return;
-    setSaving(true);setError("");
     const form=new FormData(event.currentTarget);
+    const topup=Number(form.get("whatsappTopup")||0);
+    if(topup>0&&!window.confirm(`Add ${topup} WhatsApp messages to ${editingBusiness.name} for the current UTC month?`))return;
+    setSaving(true);setError("");
     const payload={
       name:String(form.get("name")||"").trim(),
       phone:String(form.get("phone")||"").trim(),
       email:String(form.get("email")||"").trim(),
       maxStaff:Number(form.get("maxStaff")),
+      whatsappMonthlyLimit:Number(form.get("whatsappMonthlyLimit")),
+      whatsappTopup:topup,
+      whatsappTopupRequestId:topupRequestId,
       expiresAt:String(form.get("expiresAt")||"") || null,
     };
     try {
@@ -163,8 +187,8 @@ export default function AdminDashboardPage() {
         </div>
         <section className="panel" id="businesses">
           <div className="panel-heading"><div><h2>Businesses</h2><p>Your client organizations and their access.</p></div><input className="search-input" placeholder="Search businesses or owners" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-          {loading?<div className="empty-state">Loading your businesses…</div>:filtered.length===0?<div className="empty-state"><strong>No businesses found</strong><p>{query?"Try another search.":"Add your first client business to get started."}</p></div>:<div className="table-scroll"><table className="business-table"><thead><tr><th>BUSINESS</th><th>OWNER</th><th>TEAM</th><th>ACCESS UNTIL</th><th>STATUS</th><th>CREATED</th><th></th></tr></thead><tbody>
-            {filtered.map(b=><tr key={b.id}><td><div className="business-cell"><span className="business-avatar">{b.name.slice(0,1).toUpperCase()}</span><div><strong>{b.name}</strong><small>{b.business_type||"Business"} · #{b.id}</small></div></div></td><td><strong>{b.owner_name||"Owner not linked"}</strong><small>{b.owner_email||b.email||"No email"}</small></td><td><strong>{b.staff_count} / {b.max_staff}</strong><small>active / allowed</small></td><td>{b.subscription_expires_at?new Date(b.subscription_expires_at).toLocaleDateString():"No expiry set"}</td><td><span className={b.is_active?"status-pill active-status":"status-pill inactive-status"}>{b.is_active?"Active":"Suspended"}</span></td><td>{b.created_at?new Date(b.created_at).toLocaleDateString():"—"}</td><td><div className="row-actions"><button className="action-button action-edit" onClick={()=>setEditingBusiness(b)}><span aria-hidden="true">✎</span> Edit</button>{b.owner_user_id&&<button className="action-button action-reset" onClick={()=>void resetPassword(b.owner_user_id!,"business owner")}><span aria-hidden="true">⌑</span> Reset password</button>}<button className="action-button action-manage" onClick={()=>void openStaff(b)}><span aria-hidden="true">♧</span> Manage team</button><button className="action-button action-danger" onClick={()=>void toggleBusiness(b)}>{b.is_active?"Suspend":"Reactivate"}</button></div></td></tr>)}
+          {loading?<div className="empty-state">Loading your businesses…</div>:filtered.length===0?<div className="empty-state"><strong>No businesses found</strong><p>{query?"Try another search.":"Add your first client business to get started."}</p></div>:<div className="table-scroll"><table className="business-table"><thead><tr><th>BUSINESS</th><th>OWNER</th><th>TEAM</th><th>WHATSAPP</th><th>ACCESS UNTIL</th><th>STATUS</th><th>CREATED</th><th></th></tr></thead><tbody>
+            {filtered.map(b=><tr key={b.id}><td><div className="business-cell"><span className="business-avatar">{b.name.slice(0,1).toUpperCase()}</span><div><strong>{b.name}</strong><small>{b.business_type||"Business"} · #{b.id}</small></div></div></td><td><strong>{b.owner_name||"Owner not linked"}</strong><small>{b.owner_email||b.email||"No email"}</small></td><td><strong>{b.staff_count} / {b.max_staff}</strong><small>active / allowed</small></td><td><strong>{whatsappUsage(b).used} / {whatsappUsage(b).limit}</strong><small>{whatsappUsage(b).remaining} remaining · {Number(b.whatsapp_delivered_messages)} delivered</small></td><td>{b.subscription_expires_at?new Date(b.subscription_expires_at).toLocaleDateString():"No expiry set"}</td><td><span className={b.is_active?"status-pill active-status":"status-pill inactive-status"}>{b.is_active?"Active":"Suspended"}</span></td><td>{b.created_at?new Date(b.created_at).toLocaleDateString():"—"}</td><td><div className="row-actions"><button className="action-button action-edit" onClick={()=>{setError("");setTopupRequestId(crypto.randomUUID());setEditingBusiness(b);}}><span aria-hidden="true">✎</span> Edit</button>{b.owner_user_id&&<button className="action-button action-reset" onClick={()=>void resetPassword(b.owner_user_id!,"business owner")}><span aria-hidden="true">⌑</span> Reset password</button>}<button className="action-button action-manage" onClick={()=>void openStaff(b)}><span aria-hidden="true">♧</span> Manage team</button><button className="action-button action-danger" onClick={()=>void toggleBusiness(b)}>{b.is_active?"Suspend":"Reactivate"}</button></div></td></tr>)}
           </tbody></table></div>}
         </section>
         <div className="admin-note"><strong>Subscription management is a separate phase.</strong> This first admin workspace manages business records and staff access. We will connect subscription plans, billing history and payment activation after this foundation is reviewed.</div>
@@ -172,12 +196,14 @@ export default function AdminDashboardPage() {
     </section>
     {showCreate&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowCreate(false);}}><section className="modal-card"><div className="modal-heading"><div><div className="eyebrow">NEW CLIENT</div><h2>Create a business</h2><p>Set up the organization and its owner login.</p></div><button onClick={()=>setShowCreate(false)}>×</button></div>
       <form className="modal-form" onSubmit={createBusiness}>
+        {error&&<div role="alert" className="notice-error">{error}</div>}
         <div className="form-section-title">BUSINESS DETAILS</div>
         <label>Business name<input name="name" required placeholder="e.g. Studio Belle"/></label>
         <label>Business type<select name="businessType" required defaultValue=""><option value="" disabled>Select a type</option><option>Beauty salon</option><option>Hair salon</option><option>Barbershop</option><option>Beauty lounge</option><option>Spa & wellness</option><option>Other</option></select></label>
         <div className="form-grid"><label>Business phone<input name="businessPhone"/></label><label>Business email<input name="businessEmail" type="email"/></label></div>
         <label>Address<input name="address"/></label>
         <label>Maximum additional active staff (owner excluded)<input name="maxStaff" type="number" min="0" max="500" defaultValue="5" required/><small>Only active non-owner employees count toward this allowance.</small></label>
+        <label>Monthly WhatsApp message allowance<input name="whatsappMonthlyLimit" type="number" min="0" max="1000000" step="1" defaultValue="0" required/><small>Shared by reminders and future confirmation messages. Zero disables sending until you add credits. Resets each UTC calendar month.</small></label>
         <label>Access expiration date<input name="expiresAt" type="date" required/><small>You can extend this manually when the business renews.</small></label>
         <div className="form-section-title">OWNER ACCOUNT</div>
         <div className="form-grid"><label>First name<input name="ownerFirstName" required/></label><label>Last name<input name="ownerLastName"/></label></div>
@@ -192,11 +218,21 @@ export default function AdminDashboardPage() {
       <div className="staff-list">{staff.map(m=><div className="staff-row" key={m.id}><span className="staff-avatar">{m.first_name.slice(0,1).toUpperCase()}</span><div className="staff-info"><strong>{m.first_name} {m.last_name||""} {m.is_owner?<em>OWNER</em>:null}</strong><small>{m.email||m.phone||"No contact details"}{m.user_id?" · Login enabled":" · No login"}</small></div><span className={m.is_active?"status-pill active-status":"status-pill inactive-status"}>{m.is_active?"Active":"Inactive"}</span>{!m.is_owner&&<div className="staff-actions"><button className="action-button action-edit" onClick={()=>setEditingStaff(m)}>✎ Edit</button>{m.user_id&&<button className="action-button action-reset" onClick={()=>void resetPassword(m.user_id!,"staff member")}>⌑ Reset password</button>}<button className="action-button action-danger" onClick={()=>void toggleStaff(m)}>{m.is_active?"Deactivate":"Reactivate"}</button></div> }</div>)}</div>
       <form className="modal-form staff-create" onSubmit={createStaff}><div className="form-section-title">ADD TEAM MEMBER</div><div className="form-grid"><label>First name<input name="firstName" required/></label><label>Last name<input name="lastName"/></label></div><div className="form-grid"><label>Email<input name="email" type="email"/></label><label>Phone<input name="phone"/></label></div><label>Initial password (optional)<input name="password" type="password" minLength={10}/><small>Leave blank to create a staff record without login access. If provided, email and a 10-character password are required.</small></label><div className="modal-actions"><button className="primary-button" disabled={saving}>{saving?"Adding…":"Add team member"}</button></div></form>
     </section></div>}
-    {editingBusiness&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!saving)setEditingBusiness(null);}}><section className="modal-card"><div className="modal-heading"><div><div className="eyebrow">BUSINESS / #{editingBusiness.id}</div><h2>Edit business</h2><p>Update business details and its employee allowance.</p></div><button type="button" onClick={()=>setEditingBusiness(null)} disabled={saving}>×</button></div>
+    {editingBusiness&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!saving)setEditingBusiness(null);}}><section className="modal-card"><div className="modal-heading"><div><div className="eyebrow">BUSINESS / #{editingBusiness.id}</div><h2>Edit business</h2><p>Update business details, employee allowance and WhatsApp credits.</p></div><button type="button" onClick={()=>setEditingBusiness(null)} disabled={saving}>×</button></div>
       <form className="modal-form" onSubmit={editBusiness}>
+        {error&&<div role="alert" className="notice-error">{error}</div>}
         <label>Business name<input name="name" defaultValue={editingBusiness.name} required/></label>
         <div className="form-grid"><label>Business phone<input name="phone" defaultValue={editingBusiness.phone||""}/></label><label>Business email<input name="email" type="email" defaultValue={editingBusiness.email||""}/></label></div>
         <label>Maximum additional active staff<input name="maxStaff" type="number" min="0" max="500" defaultValue={editingBusiness.max_staff} required/><small>The owner is excluded. The allowance cannot be lower than the current active employee count ({editingBusiness.staff_count}).</small></label>
+        <div className="form-section-title">WHATSAPP MESSAGES · {editingBusiness.whatsapp_month_start.slice(0,7)} (UTC)</div>
+        <div className="admin-note" style={{marginTop:0}}>
+          <strong>{whatsappUsage(editingBusiness).used} / {whatsappUsage(editingBusiness).limit} used or reserved</strong>
+          <div>{whatsappUsage(editingBusiness).remaining} available · {Number(editingBusiness.whatsapp_topup_messages)} extra this month</div>
+          <div>Sent: {Number(editingBusiness.whatsapp_sent_messages)} · Delivered: {Number(editingBusiness.whatsapp_delivered_messages)} · Pending: {Number(editingBusiness.whatsapp_pending_messages)} · Failed: {Number(editingBusiness.whatsapp_failed_messages)}</div>
+          <div>Reserved or used by reminders: {Number(editingBusiness.whatsapp_reminder_messages)} · Confirmations: {Number(editingBusiness.whatsapp_confirmation_messages)}</div>
+        </div>
+        <label>Monthly WhatsApp message allowance<input name="whatsappMonthlyLimit" type="number" min="0" max="1000000" step="1" defaultValue={editingBusiness.whatsapp_monthly_limit} required/><small>This is the ongoing monthly allowance shared by reminders and future confirmations. Pending messages reserve credits.</small></label>
+        <label>Add extra messages this month<input name="whatsappTopup" type="number" min="0" max="1000000" step="1" defaultValue="0" required/><small>Extra messages are available immediately after saving and expire at the next UTC month. This does not change the recurring allowance.</small></label>
         <label>Access expiration date<input name="expiresAt" type="date" defaultValue={editingBusiness.subscription_expires_at?new Date(editingBusiness.subscription_expires_at).toISOString().slice(0,10):""}/><small>Leave blank for no automatic expiry. Set a new date when you renew the business.</small></label>
         <div className="modal-actions"><button type="button" className="quiet-button" onClick={()=>setEditingBusiness(null)} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save business changes"}</button></div>
       </form>
@@ -210,3 +246,4 @@ export default function AdminDashboardPage() {
     </section></div>}
   </main>;
 }
+

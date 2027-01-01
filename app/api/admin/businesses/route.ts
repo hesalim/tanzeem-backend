@@ -3,6 +3,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import bcrypt from "bcryptjs";
 import pool from "@/lib/db";
 import { adminErrorResponse, requireAdmin } from "@/lib/adminAuth";
+import { lockWhatsAppUsageMonth, parseWhatsAppAllowance, recordWhatsAppQuotaAdjustment } from "@/lib/whatsappQuota";
 
 export async function GET(request: Request) {
   try {
@@ -20,6 +21,16 @@ export async function GET(request: Request) {
           b.business_type,
           b.is_team_business,
           b.max_staff,
+          b.whatsapp_monthly_limit,
+          DATE_FORMAT(UTC_DATE(),'%Y-%m-01') AS whatsapp_month_start,
+          COALESCE(q.topup_messages,0) AS whatsapp_topup_messages,
+          COALESCE(q.consumed_messages,0) AS whatsapp_consumed_messages,
+          COALESCE(m.sent_count,0) AS whatsapp_sent_messages,
+          COALESCE(m.delivered_count,0) AS whatsapp_delivered_messages,
+          COALESCE(m.pending_count,0) AS whatsapp_pending_messages,
+          COALESCE(m.failed_count,0) AS whatsapp_failed_messages,
+          COALESCE(m.reminder_count,0) AS whatsapp_reminder_messages,
+          COALESCE(m.confirmation_count,0) AS whatsapp_confirmation_messages,
           b.subscription_expires_at,
           b.is_active,
           b.created_at,
@@ -29,6 +40,19 @@ export async function GET(request: Request) {
           (SELECT u.email FROM users u WHERE u.business_id = b.id AND u.role = 'OWNER' ORDER BY u.id LIMIT 1) AS owner_email,
           (SELECT u.id FROM users u WHERE u.business_id = b.id AND u.role = 'OWNER' ORDER BY u.id LIMIT 1) AS owner_user_id
         FROM businesses b
+        LEFT JOIN whatsapp_usage_months q ON q.business_id=b.id
+          AND q.month_start=DATE_FORMAT(UTC_DATE(),'%Y-%m-01')
+        LEFT JOIN (
+          SELECT business_id,
+            SUM(status IN ('SENT','DELIVERED','READ')) AS sent_count,
+            SUM(status IN ('DELIVERED','READ')) AS delivered_count,
+            SUM(status IN ('RESERVED','ACCEPTED','UNKNOWN')) AS pending_count,
+            SUM(status='FAILED') AS failed_count,
+            SUM(message_type='REMINDER' AND quota_held=1) AS reminder_count,
+            SUM(message_type='CONFIRMATION' AND quota_held=1) AS confirmation_count
+          FROM whatsapp_message_attempts
+          WHERE month_start=DATE_FORMAT(UTC_DATE(),'%Y-%m-01') GROUP BY business_id
+        ) m ON m.business_id=b.id
         ORDER BY b.created_at DESC, b.id DESC
       `,
     );
@@ -46,7 +70,7 @@ export async function POST(request: Request) {
   const connection = await pool.getConnection();
 
   try {
-    await requireAdmin(request);
+    const admin = await requireAdmin(request);
     const body = await request.json();
 
     const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -57,6 +81,7 @@ export async function POST(request: Request) {
     const ownerPhone = typeof body.ownerPhone === "string" ? body.ownerPhone.trim() : "";
     const password = typeof body.initialPassword === "string" ? body.initialPassword : "";
     const maxStaff = Number(body.maxStaff ?? 5);
+    const whatsappMonthlyLimit = parseWhatsAppAllowance(body.whatsappMonthlyLimit ?? 0);
     const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt.trim() : "";
 
     if (!name || !businessType || !ownerFirstName || !ownerEmail || password.length < 10 || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || !Number.isInteger(maxStaff) || maxStaff < 0 || maxStaff > 500) {
@@ -66,6 +91,9 @@ export async function POST(request: Request) {
       );
     }
 
+    if (whatsappMonthlyLimit === null) {
+      return NextResponse.json({ message: "WhatsApp monthly allowance must be a whole number between 0 and 1,000,000" }, { status: 400 });
+    }
     const [existing]: any = await connection.query(
       "SELECT id FROM users WHERE email = ? LIMIT 1",
       [ownerEmail],
@@ -81,9 +109,9 @@ export async function POST(request: Request) {
       `
         INSERT INTO businesses (
           name, phone, email, address, description,
-          business_type, is_team_business, max_staff, is_active
+          business_type, is_team_business, max_staff, subscription_expires_at, whatsapp_monthly_limit, is_active
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
       `,
       [
         name,
@@ -95,10 +123,13 @@ export async function POST(request: Request) {
         body.isTeamBusiness === "true" || body.isTeamBusiness === true,
         maxStaff,
         expiresAt + " 23:59:59",
+        whatsappMonthlyLimit,
       ],
     );
 
     const businessId = Number(businessResult.insertId);
+    const usage = await lockWhatsAppUsageMonth(connection, businessId);
+    await recordWhatsAppQuotaAdjustment(connection, businessId, admin.id, usage.month, "MONTHLY_LIMIT", whatsappMonthlyLimit);
 
     const [ownerResult] = await connection.execute<ResultSetHeader>(
       `
@@ -141,3 +172,4 @@ export async function POST(request: Request) {
     connection.release();
   }
 }
+
