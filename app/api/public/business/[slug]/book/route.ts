@@ -4,6 +4,8 @@ import { createIndividualBooking } from "@/lib/booking/createIndividualBooking";
 import { isBookingError } from "@/lib/booking/errors";
 import { publicBookingErrorResponse } from "@/lib/booking/http";
 import pool from "@/lib/db";
+import { lockBookingForm, validateBookingAnswers } from "@/lib/bookingQuestions";
+import { lockStaffForUpdate } from "@/lib/booking/lockStaff";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "http://127.0.0.1:5500",
@@ -54,7 +56,7 @@ export async function POST(
           message:
             "First name, phone, service, staff member and appointment time are required",
         },
-        { status: 400 },
+        { status: 400, headers: corsHeaders },
       );
     }
 
@@ -75,7 +77,7 @@ export async function POST(
     if (siteRows.length === 0) {
       return NextResponse.json(
         { message: "Business website not found" },
-        { status: 404 },
+        { status: 404, headers: corsHeaders },
       );
     }
 
@@ -104,6 +106,11 @@ export async function POST(
     }
 
     await connection.beginTransaction();
+
+    // Serialize against changes to the form and validate before creating customer/appointment rows.
+    await lockStaffForUpdate(connection, businessId, targetStaffId);
+    const form = await lockBookingForm(connection,businessId);
+    const bookingAnswers = validateBookingAnswers(form,targetServiceId,body.bookingQuestionsVersion,body.bookingAnswers);
 
     const result = await createIndividualBooking(connection, {
       businessId,
@@ -158,6 +165,10 @@ export async function POST(
       },
     });
 
+    if (bookingAnswers.length) {
+      await connection.execute("UPDATE appointments SET booking_answers=? WHERE id=? AND business_id=?",
+        [JSON.stringify(bookingAnswers),result.appointmentId,businessId]);
+    }
     await connection.commit();
 
     return NextResponse.json(
@@ -180,16 +191,21 @@ export async function POST(
       await connection.rollback();
     } catch {}
 
+    if (isBookingError(error) && error.code === "BOOKING_FORM_CHANGED") {
+      return NextResponse.json({message:error.message,code:error.code},{status:409,headers:corsHeaders});
+    }
     const mapped = publicBookingErrorResponse(error);
 
     if (mapped) {
-      return mapped;
+      const headers = new Headers(mapped.headers);
+      for (const [key,value] of Object.entries(corsHeaders)) headers.set(key,value);
+      return new Response(mapped.body,{status:mapped.status,headers});
     }
 
     if (isBookingError(error)) {
       return NextResponse.json(
         { message: error.message },
-        { status: error.status },
+        { status: error.status, headers: corsHeaders },
       );
     }
 
@@ -197,9 +213,10 @@ export async function POST(
 
     return NextResponse.json(
       { message: "Failed to create booking" },
-      { status: 500 },
+      { status: 500, headers: corsHeaders },
     );
   } finally {
     connection.release();
   }
 }
+
